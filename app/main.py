@@ -320,6 +320,7 @@ def delete_account(body: AccountDelete, request: Request, response: Response, us
     uid = user["id"]
     with db.tx() as conn:
         conn.execute("DELETE FROM links WHERE item_id IN (SELECT id FROM items WHERE user_id = ?)", (uid,))
+        conn.execute("DELETE FROM rsvps WHERE item_id IN (SELECT id FROM items WHERE user_id = ?)", (uid,))
         conn.execute("DELETE FROM items WHERE user_id = ?", (uid,))
         conn.execute("DELETE FROM share_links WHERE category_id IN (SELECT id FROM categories WHERE user_id = ?)", (uid,))
         conn.execute("DELETE FROM categories WHERE user_id = ?", (uid,))
@@ -417,8 +418,11 @@ def item_rows(conn, user_id: int, where: str, params=()) -> list[dict]:
     links: dict[int, list] = {i: [] for i in ids}
     for r in conn.execute(f"SELECT * FROM links WHERE item_id IN ({marks}) ORDER BY id", ids):
         links[r["item_id"]].append({"url": r["url"], "label": r["label"], "price": r["price"]})
+    # Only whether someone RSVP'd: the buyer's name never goes out with the list.
+    pending = {r["item_id"] for r in conn.execute(f"SELECT item_id FROM rsvps WHERE item_id IN ({marks})", ids)}
     for item in items:
         item["links"] = links[item["id"]]
+        item["pending"] = item["id"] in pending
         link_prices = [l["price"] for l in item["links"] if l["price"] is not None]
         item["best_link_price"] = min(link_prices) if link_prices else None
         item["effective_price"] = item["price"] if item["price"] is not None else item["best_link_price"]
@@ -592,8 +596,11 @@ def place_item(item_id: int, body: Placement, user=Depends(current_user)):
     """Re-rank, move between want/need, or restore from history: all end in a placement."""
     uid = user["id"]
     with db.tx() as conn:
-        get_item(conn, uid, item_id)
+        item = get_item(conn, uid, item_id)
         check_list(conn, uid, body.list)
+        if item["status"] != "active":
+            # Back on the list from history: it starts fresh, so anyone can RSVP it again.
+            conn.execute("DELETE FROM rsvps WHERE item_id = ?", (item_id,))
         conn.execute("UPDATE items SET status = 'active', closed_at = NULL WHERE id = ? AND user_id = ?", (item_id, uid))
         db.place(conn, uid, item_id, body.list, body.position)
         return get_item(conn, uid, item_id)
@@ -617,8 +624,20 @@ def delete_item(item_id: int, user=Depends(current_user)):
     uid = user["id"]
     with db.tx() as conn:
         item = get_item(conn, uid, item_id)
+        conn.execute("DELETE FROM rsvps WHERE item_id = ?", (item_id,))
         conn.execute("DELETE FROM items WHERE id = ? AND user_id = ?", (item_id, uid))
         db.close_gap(conn, uid, item["list"])
+
+
+@app.get("/api/items/{item_id}/buyer")
+def item_buyer(item_id: int, user=Depends(current_user)):
+    """Who RSVP'd. Kept out of /api/state so the name only shows when the owner asks."""
+    with db.read() as conn:
+        get_item(conn, user["id"], item_id)
+        row = conn.execute("SELECT name, created_at FROM rsvps WHERE item_id = ?", (item_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Nobody has RSVP'd for this")
+    return {"name": row["name"], "created_at": row["created_at"]}
 
 
 @app.put("/api/settings")
@@ -685,39 +704,52 @@ def unshare_category(category_id: int, user=Depends(current_user)):
 
 # --- Public share view -----------------------------------------------------------
 
-PUBLIC_FIELDS = ("id", "title", "description", "list", "rank", "links", "effective_price", "created_at", "category_id")
+PUBLIC_FIELDS = (
+    "id", "title", "description", "list", "rank", "links", "effective_price", "created_at", "category_id", "pending",
+)
 
 
 def public(item: dict, **override) -> dict:
     return {**{f: item[f] for f in PUBLIC_FIELDS}, **override}
 
 
+def share_scope(conn, token: str) -> dict:
+    """What a share token opens: {user_id, split, cat}, where cat is None for the full list."""
+    owner = conn.execute("SELECT id, split FROM users WHERE share_token = ?", (token,)).fetchone()
+    if owner:
+        return {"user_id": owner["id"], "split": bool(owner["split"]), "cat": None}
+    row = conn.execute(
+        "SELECT c.id, c.name, c.color, c.user_id, u.split FROM share_links s "
+        "JOIN categories c ON c.id = s.category_id JOIN users u ON u.id = c.user_id "
+        "WHERE s.token = ?",
+        (token,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "This share link doesn't exist")
+    return {
+        "user_id": row["user_id"],
+        "split": bool(row["split"]),
+        "cat": {"id": row["id"], "name": row["name"], "color": row["color"]},
+    }
+
+
 @app.get("/api/share/{token}")
 def share(token: str):
     with db.read() as conn:
-        owner = conn.execute("SELECT id, split FROM users WHERE share_token = ?", (token,)).fetchone()
-        if owner:
+        scope = share_scope(conn, token)
+        lists = active_lists(conn, scope["user_id"])
+        cat = scope["cat"]
+        if cat is None:
             return {
-                "split": bool(owner["split"]),
+                "split": scope["split"],
                 "scope": None,
-                "categories": categories(conn, owner["id"]),
-                "lists": {k: [public(i) for i in v] for k, v in active_lists(conn, owner["id"]).items()},
+                "categories": categories(conn, scope["user_id"]),
+                "lists": {k: [public(i) for i in v] for k, v in lists.items()},
             }
-
-        row = conn.execute(
-            "SELECT c.id, c.name, c.color, c.user_id, u.split FROM share_links s "
-            "JOIN categories c ON c.id = s.category_id JOIN users u ON u.id = c.user_id "
-            "WHERE s.token = ?",
-            (token,),
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "This share link doesn't exist")
-        cat = {"id": row["id"], "name": row["name"], "color": row["color"]}
-        lists = active_lists(conn, row["user_id"])
         # Only this category's items leave the server, ranked 0..n within each list, so
         # neither other items nor the gaps they'd leave in the overall ranks can be seen.
         return {
-            "split": bool(row["split"]),
+            "split": scope["split"],
             "scope": cat,
             "categories": [cat],
             "lists": {
@@ -725,6 +757,59 @@ def share(token: str):
                 for k, v in lists.items()
             },
         }
+
+
+class RsvpIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class RsvpCancel(BaseModel):
+    key: str = Field(min_length=1, max_length=100)
+
+
+def shared_item(conn, token: str, item_id: int) -> dict:
+    """An active item this token lets a visitor see; anything else is 404 (same text)."""
+    scope = share_scope(conn, token)
+    rows = item_rows(conn, scope["user_id"], "id = ? AND status = 'active'", (item_id,))
+    if not rows or (scope["cat"] and rows[0]["category_id"] != scope["cat"]["id"]):
+        raise HTTPException(404, "That item isn't on this list")
+    return rows[0]
+
+
+def rsvp_key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+@app.post("/api/share/{token}/items/{item_id}/rsvp", status_code=201)
+def rsvp(token: str, item_id: int, body: RsvpIn, request: Request):
+    """A visitor says they'll get this. No account: a name, and a key to take it back."""
+    name = clean_name(body.name)
+    if not name:
+        raise HTTPException(400, "Enter your name")
+    rate_limit(request, "rsvp", 20, 600)
+    key = secrets.token_urlsafe(24)
+    with db.tx() as conn:
+        shared_item(conn, token, item_id)
+        try:
+            conn.execute(
+                "INSERT INTO rsvps (item_id, name, key_hash) VALUES (?, ?, ?)", (item_id, name, rsvp_key_hash(key))
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "Someone has already RSVP'd for this")
+    return {"key": key}
+
+
+@app.delete("/api/share/{token}/items/{item_id}/rsvp")
+def cancel_rsvp(token: str, item_id: int, body: RsvpCancel, request: Request):
+    """Take an RSVP back. Only with the key handed out when it was made."""
+    rate_limit(request, "rsvp-cancel", 30, 600)
+    with db.tx() as conn:
+        shared_item(conn, token, item_id)
+        row = conn.execute("SELECT key_hash FROM rsvps WHERE item_id = ?", (item_id,)).fetchone()
+        if not row or not hmac.compare_digest(row["key_hash"], rsvp_key_hash(body.key)):
+            raise HTTPException(403, "That RSVP isn't yours to cancel")
+        conn.execute("DELETE FROM rsvps WHERE item_id = ?", (item_id,))
+    return {"ok": True}
 
 
 # --- Static frontend -------------------------------------------------------------

@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS links (
     price    REAL
 );
 CREATE INDEX IF NOT EXISTS links_item ON links (item_id);
+
+-- A visitor's "I'll get this" on a shared item. At most one per item. Visitors have no
+-- account: they give a name, and get a secret key (only its hash is stored) that lets
+-- them take the RSVP back. The name is shown to the owner only on request.
+CREATE TABLE IF NOT EXISTS rsvps (
+    item_id     INTEGER PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    key_hash    TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

@@ -482,6 +482,11 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 .stop.over-budget .item, .stop.over-budget .rank { opacity: .5; }
 .stop.right .item { text-align: right; }
 .stop.right .item-meta { justify-content: flex-end; }
+/* Links sit together on their own line at the bottom of a path card. Elsewhere the
+   wrapper is invisible to layout and the chips flow inline with the rest of the meta. */
+.links { display: contents; }
+.stop .links { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
+.stop.right .links { justify-content: flex-end; }
 
 .path .budget-line { position: relative; z-index: 1; margin: 14px 0 -10px; }
 .path .budget-line span { background: var(--panel); padding: 0 6px; }
@@ -490,6 +495,7 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
   .stop, .stop.right, .columns.split .stop, .columns.split .stop.right { flex-direction: row; padding: 0; margin-top: 28px; }
   .stop.right .item { text-align: left; }
   .stop.right .item-meta { justify-content: flex-start; }
+  .stop.right .links { justify-content: flex-start; }
   .stop .item { grid-template-columns: 1fr; }
 }
 
@@ -663,3 +669,26 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-sh
 
 .me-menu .menu-pop { min-width: 140px; top: calc(100% + 10px); z-index: 50; }
 #me-btn[aria-expanded="true"] { color: var(--text); }
+
+/* --- RSVP ------------------------------------------------------------------------- */
+/* A pending item (a visitor said they'll get it) is grayed out on the path. */
+.stop.pending .item { filter: grayscale(.85); opacity: .55; }
+.stop.pending .rank { filter: grayscale(1); opacity: .6; }
+.stop.pending .item:hover, .stop.pending .item:focus-visible { opacity: .8; }
+.pending-tag { font-family: var(--font-display); font-size: 10px; padding: 3px 6px; color: var(--ink); background: var(--orange); white-space: nowrap; }
+.rsvp-notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  background: var(--ink-2); box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--orange);
+  padding: 10px 12px; margin: 4px 4px 18px; font-size: 20px;
+}
+.rsvp-notice .spacer { flex: 1; }
+.rsvp-notice .buyer b { color: var(--gold); font-weight: 400; }
+.modal-foot.rsvp-box { display: block; border-top: 2px solid var(--panel-2); padding-top: 16px; }
+.rsvp-box .rsvp-notice { margin: 4px; }
+.rsvp-cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.rsvp-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.rsvp-row input { flex: 1; min-width: 160px; }
+.modal.confirm { width: min(340px, 100%); text-align: center; padding: 22px; }
+.modal.confirm p { font-size: 26px; margin: 0 0 4px; }
+.modal.confirm .modal-foot { justify-content: center; }
+.confirm-back { z-index: 55; }

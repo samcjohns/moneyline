@@ -50,6 +50,8 @@ SQLite, created and migrated on startup by `db.init()`.
 - **`categories`**: `user_id`, `name` (unique per account, case-insensitive), `color` (`#rrggbb`).
 - **`share_links`**: one per category: `token`, `category_id` (deleted with the category). Owned
   through the category's `user_id`.
+- **`rsvps`**: at most one per item: `item_id` (primary key), `name` (as the visitor typed it),
+  `key_hash` (sha256 of the visitor's cancel key), `created_at`. Visitors have no accounts.
 - **`settings`**: key/value, deployment-wide: only `session_secret` now.
 
 **Effective price** (computed in `item_rows()`): the hand-entered price if set, else the
@@ -91,6 +93,29 @@ any new column the same way: schema for new databases, `migrate()` for existing 
 - Share payloads are limited by `PUBLIC_FIELDS` in `main.py`. The hand-entered `price` is
   not sent, only `effective_price`.
 - Making a new link or turning one off kills the old token immediately.
+
+## RSVPs ("I'll get this")
+
+- On the share page, the RSVP button is only in an item's **detail view** (the opened card),
+  never on the path. The visitor types a name; the server returns a random key, kept in
+  `localStorage` (`ml-rsvps`), which is the only way to cancel. Another device or a cleared
+  browser can't cancel.
+- Items carry `pending: bool` everywhere (owner state and share payloads). Pending items are
+  grayed out on both pages, with a "⏳ Pending" tag. Other visitors can't RSVP a pending item (409).
+- **The buyer's name never goes out with the list.** The owner gets it only from
+  `GET /api/items/{id}/buyer`, which the detail view calls after "🙈 Buyer hidden" and a
+  "Reveal buyer?" confirm. Revealing isn't remembered: it's hidden again next time.
+- RSVP routes check the item is active and visible through that token (a category link
+  can't RSVP items outside its category; same 404 either way).
+- **Got it / Remove keep the RSVP**, so History shows a "🎁 RSVP'd" tag and the same
+  Buyer hidden → Reveal buyer? button (for thank-yous). The item leaves the share page.
+- **Restoring from History clears the RSVP** (`place_item`, only when the item wasn't
+  active), after a confirm in the UI, since the buyer's name goes with it. Re-ranking or
+  moving an active item keeps it.
+- Visitors' browsers forget an RSVP once the item isn't pending, or isn't on the list any
+  more. "Not on the list" only counts for RSVPs made through the same link (each saved
+  RSVP records its token), since a category link can't see the rest of the list.
+- Not built: the owner clearing an RSVP on an active item.
 
 ## Accounts and auth
 
@@ -165,6 +190,9 @@ Owner routes need the session cookie and act only on that account's list.
 | `POST /api/categories`, `PUT/DELETE /api/categories/{id}` | Manage categories |
 | `POST/DELETE /api/categories/{id}/share` | Make or replace, or turn off, a category link |
 | `GET /api/share/{token}` | Public share payload (full or one category) |
+| `POST /api/share/{token}/items/{id}/rsvp` | Visitor RSVP (`name`) → `{key}`; 409 if already pending |
+| `DELETE /api/share/{token}/items/{id}/rsvp` | Cancel with `{key}` |
+| `GET /api/items/{id}/buyer` | Owner only: who RSVP'd |
 | `GET /s/{token}` | Share page HTML |
 | `GET /login` | Redirects to `/` (the home page has the log-in form) |
 | `GET /healthz` | Health check (used by the Docker `HEALTHCHECK`) |
@@ -182,7 +210,7 @@ From CONCEPT.md's open questions, and later conversations:
 | Rank-to-value curve | Owner chooses linear or top-heavy (0.8^rank) on the Stats tab. |
 | Owner auth | Per-account phone number + password. |
 | Finding lists | Phone number + full name, public accounts only. Private is the sign-up default. |
-| Claiming | Not built. |
+| Claiming | Built as RSVPs: no visitor accounts, name only; buyer hidden from the owner until revealed. |
 | Categories | One per item (keeps filtering and per-category totals simple). |
 | Rank under a category filter | Category rank only, no overall rank shown. |
 | Rank storage | Integer column, renumbered on change. A linked list was considered and rejected: it needs recursive queries to read, can corrupt silently (cycles, dangling pointers), and doesn't help category rank, which is computed anyway. If writes ever matter, use gapped ranks. |
@@ -277,7 +305,6 @@ layouts, and a long list (50+ items).
 
 - Self-host the fonts.
 - A pytest suite (see the list above).
-- Claiming ("I'm getting this"), hidden from the owner, as in CONCEPT.md.
 - Rank history, for "still top 5 after 30 days" and "slipped from #3 to #12".
 - Drag-and-drop for small fixes.
 - Remember the filters in the URL (`?cat=…&budget=…`), so a buyer can share a filtered view.

@@ -2,7 +2,7 @@
 
 import {
   $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine, ageBadge,
-  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
+  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen, pendingTag, confirmSmall,
   CATEGORY_COLORS, categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "./common.js";
 
@@ -509,7 +509,7 @@ function ownerCard(item) {
     <div>
       <div class="item-title">${esc(item.title)}</div>
       ${item.description ? `<div class="item-desc clamp">${esc(item.description)}</div>` : ""}
-      <div class="item-meta">${ageBadge(item)} ${categoryTag(item, S.categories)} ${priceHtml(item)} ${linksHtml(item)}</div>
+      <div class="item-meta">${pendingTag(item)} ${ageBadge(item)} ${categoryTag(item, S.categories)} ${priceHtml(item)} ${linksHtml(item)}</div>
     </div>
     <div class="item-actions menu">
       <button class="btn small" data-menu aria-haspopup="true" aria-label="Actions for ${esc(item.title)}">⋯</button>
@@ -582,6 +582,14 @@ function openItemDetail(id, from) {
     split: S.split,
     category: categoryOf(item, S.categories),
     scope: scopeName(listCategory, S.categories),
+    // Who RSVP'd stays hidden (and isn't even loaded) until the owner asks and confirms.
+    notice: item.pending ? `
+      <div class="rsvp-notice">
+        <span class="pending-tag">⏳ Pending</span>
+        <span>Someone said they'll get this.</span>
+        <span class="spacer"></span>
+        <button class="btn small ghost" data-reveal>🙈 Buyer hidden</button>
+      </div>` : "",
     footer: `
       <div class="modal-foot detail-actions">
         <button class="btn small" data-a="edit">✎ Edit</button>
@@ -591,12 +599,28 @@ function openItemDetail(id, from) {
         <button class="btn mint" data-a="purchased">✓ Got it!</button>
       </div>`,
   });
-  d.el.addEventListener("click", (e) => {
+  d.el.addEventListener("click", async (e) => {
+    const reveal = e.target.closest("[data-reveal]");
+    if (reveal) return revealBuyer(item, reveal);
     const a = e.target.closest("[data-a]");
     if (!a) return;
     d.close();
     doAction(a.dataset.a, item, item.list);
   });
+}
+
+async function revealBuyer(item, btn) {
+  if (!(await confirmSmall("Reveal buyer?", { yes: "Reveal" }))) return;
+  try {
+    const b = await api(`/api/items/${item.id}/buyer`);
+    const el = document.createElement("span");
+    el.className = "buyer";
+    el.innerHTML = `Buyer: <b>${esc(b.name)}</b>`;
+    btn.replaceWith(el);
+  } catch (err) {
+    if (err.status === 401) return location.reload();
+    toast(err.message, true);
+  }
 }
 
 function findItem(id) {
@@ -875,8 +899,10 @@ function renderHistory() {
         <li class="item" data-id="${i.id}">
           <span class="pill ${i.status}">${i.status === "purchased" ? "got it" : "removed"}</span>
           <div><div class="item-title">${esc(i.title)}</div>
-            <div class="item-meta">${priceHtml(i)} ${linksHtml(i)} <span class="muted">· ${esc((i.closed_at || "").slice(0, 10))}</span></div></div>
+            <div class="item-meta">${i.pending ? `<span class="pending-tag" title="A visitor said they'd get this">🎁 RSVP'd</span>` : ""}
+              ${priceHtml(i)} ${linksHtml(i)} <span class="muted">· ${esc((i.closed_at || "").slice(0, 10))}</span></div></div>
           <div class="item-actions">
+            ${i.pending ? `<button class="btn small ghost" data-reveal>🙈 Buyer hidden</button>` : ""}
             <button class="btn small" data-h="restore">↺ Back on the list</button>
             <button class="btn ghost small" data-h="delete">delete forever</button>
           </div>
@@ -885,6 +911,8 @@ function renderHistory() {
     </div>`;
 
   view.onclick = async (e) => {
+    const reveal = e.target.closest("[data-reveal]");
+    if (reveal) return revealBuyer(history.find((i) => i.id === Number(reveal.closest(".item").dataset.id)), reveal);
     const b = e.target.closest("[data-h]");
     if (!b) return;
     const item = history.find((i) => i.id === Number(b.closest(".item").dataset.id));
@@ -894,6 +922,8 @@ function renderHistory() {
       b.textContent = "click again to delete";
       return;
     }
+    // Restoring clears the RSVP (so it can be RSVP'd again), and with it who it was from.
+    if (item.pending && !(await confirmSmall("Put it back? This clears the RSVP and who it was from.", { yes: "Put back" }))) return;
     let list = "all";
     if (S.split) {
       list = await pickList(item);

@@ -2,7 +2,8 @@
 // The budget field lets a buyer see what's in their range without losing the ranking.
 
 import {
-  $, esc, api, penny, priceHtml, linksHtml, ageBadge, pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
+  $, esc, api, toast, penny, priceHtml, linksHtml, ageBadge, pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
+  pendingTag,
   categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "/common.js";
 
@@ -25,7 +26,7 @@ const card = (i) => `
   <div>
     <div class="item-title">${esc(i.title)}</div>
     ${i.description ? `<div class="item-desc clamp">${esc(i.description)}</div>` : ""}
-    <div class="item-meta">${ageBadge(i)} ${data.scope ? "" : categoryTag(i, data.categories)} ${priceHtml(i)} ${linksHtml(i)}</div>
+    <div class="item-meta">${pendingTag(i)} ${ageBadge(i)} ${data.scope ? "" : categoryTag(i, data.categories)} ${priceHtml(i)} ${linksHtml(i)}</div>
   </div>`;
 
 function renderPaths() {
@@ -46,9 +47,114 @@ function renderPaths() {
 
 keepPathsDrawn(() => data != null);
 
+// --- RSVP --------------------------------------------------------------------------
+// Visitors don't have accounts. RSVPing gives back a key, kept in this browser, which is
+// what lets the same visitor take it back. Other visitors and the owner only see "pending".
+
+const MINE = "ml-rsvps";      // { [itemId]: { key, name } }
+const NAME = "ml-rsvp-name";  // last name typed, to prefill next time
+const store = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const myRsvp = (id) => store.get(MINE, {})[id] || null;
+function setMyRsvp(id, v) {
+  const all = store.get(MINE, {});
+  if (v) all[id] = v; else delete all[id];
+  store.set(MINE, all);
+}
+const rsvpUrl = (id) => `/api/share/${encodeURIComponent(token)}/items/${id}/rsvp`;
+
+function rsvpHtml(item, { asking = false } = {}) {
+  const mine = item.pending ? myRsvp(item.id) : null;
+  if (mine) return `
+    <div class="rsvp-notice mine">
+      <span class="pending-tag">⏳ Pending</span>
+      <span>You're getting this, as <b>${esc(mine.name)}</b>.</span>
+      <span class="spacer"></span>
+      <button class="btn small ghost" data-r="cancel">Cancel my RSVP</button>
+    </div>`;
+  if (item.pending) return `
+    <div class="rsvp-notice">
+      <span class="pending-tag">⏳ Pending</span>
+      <span>Someone has already said they'll get this.</span>
+    </div>`;
+  if (asking) return `
+    <form class="rsvp-form" data-r="form">
+      <label for="rsvp-name">Your name, so they know who it's from later</label>
+      <div class="rsvp-row">
+        <input id="rsvp-name" name="name" maxlength="60" autocomplete="name" required value="${esc(store.get(NAME, ""))}">
+        <button type="button" class="btn ghost small" data-r="back">Cancel</button>
+        <button type="submit" class="btn gold">RSVP</button>
+      </div>
+      <p class="hint">Others will see it as pending. Your name stays hidden unless they choose to look.</p>
+    </form>`;
+  return `
+    <div class="rsvp-cta">
+      <span class="muted">Getting this for them? Let others know so nobody doubles up.</span>
+      <button class="btn gold" data-r="ask">🎁 I'll get this · RSVP</button>
+    </div>`;
+}
+
+/** Wire up the RSVP box in an open detail view. Re-draws itself (and the path) on change. */
+function wireRsvp(d, item) {
+  const box = $(".rsvp-box", d.el);
+  const draw = (opts) => {
+    box.innerHTML = rsvpHtml(item, opts);
+    $("#rsvp-name", box)?.focus();
+  };
+  const set = (pending) => {
+    for (const l of Object.values(data.lists)) for (const i of l) if (i.id === item.id) i.pending = pending;
+    item.pending = pending;
+    renderPaths();
+    draw();
+  };
+  box.addEventListener("click", async (e) => {
+    const r = e.target.closest("button[data-r]")?.dataset.r;
+    if (r === "ask") draw({ asking: true });
+    else if (r === "back") draw();
+    else if (r === "cancel") {
+      const mine = myRsvp(item.id);
+      try {
+        await api(rsvpUrl(item.id), { method: "DELETE", body: { key: mine?.key || "" } });
+        setMyRsvp(item.id, null);
+        set(false);
+        toast("RSVP cancelled");
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("#rsvp-name", e.target).value.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    const btn = $("button[type=submit]", e.target);
+    btn.disabled = true;
+    try {
+      const { key } = await api(rsvpUrl(item.id), { method: "POST", body: { name } });
+      store.set(NAME, name);
+      setMyRsvp(item.id, { key, name, token });
+      set(true);
+      toast("You're down for it. Thanks!");
+    } catch (err) {
+      toast(err.message, true);
+      if (err.status === 409) set(true); // someone beat them to it
+      else btn.disabled = false;
+    }
+  });
+}
+
 api(`/api/share/${encodeURIComponent(token)}`)
   .then((d) => {
     data = d;
+    // Forget RSVPs this browser made that are over: the item is no longer pending, or no
+    // longer on the list (bought, removed, deleted). "Not on the list" is only judged for
+    // RSVPs made through this same link: a category link doesn't show the rest of the list,
+    // so it can't tell whether an RSVP made through another link is still live.
+    const shown = new Map(Object.values(d.lists).flat().map((i) => [String(i.id), i]));
+    for (const [id, r] of Object.entries(store.get(MINE, {}))) {
+      const it = shown.get(id);
+      if (it ? !it.pending : r.token === token) setMyRsvp(id, null);
+    }
     if (d.scope) document.title = `${d.scope.name} · a ranked wishlist · Moneyline`;
     view.innerHTML = `
       <div class="panel">
@@ -69,9 +175,12 @@ api(`/api/share/${encodeURIComponent(token)}`)
     onCardOpen($("#paths"), (id, from) => {
       const item = Object.values(data.lists).flatMap((l) => scopeToCategory(l, category)).find((i) => i.id === id);
       if (!item) return;
-      openDetail(item, from, data.scope
+      const opts = data.scope
         ? { split: data.split, scope: data.scope.name } // ranks are already within the category
-        : { split: data.split, category: categoryOf(item, data.categories), scope: scopeName(category, data.categories) });
+        : { split: data.split, category: categoryOf(item, data.categories), scope: scopeName(category, data.categories) };
+      // The RSVP button lives only here, in the opened card, not on the path.
+      const d = openDetail(item, from, { ...opts, footer: `<div class="modal-foot rsvp-box">${rsvpHtml(item)}</div>` });
+      wireRsvp(d, item);
     });
     renderPaths();
   })

@@ -99,9 +99,15 @@ export function priceHtml(item) {
 }
 
 export function linksHtml(item) {
-  return item.links
+  if (!item.links.length) return "";
+  return `<span class="links">${item.links
     .map((l) => `<a class="chip" href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener noreferrer">${esc(linkLabel(l))}${l.price != null ? " · " + money(l.price) : ""}</a>`)
-    .join("");
+    .join("")}</span>`;
+}
+
+/** "Pending" tag for an item a visitor has RSVP'd for. */
+export function pendingTag(item) {
+  return item.pending ? `<span class="pending-tag" title="Someone has said they'll get this">⏳ Pending</span>` : "";
 }
 
 export function rankBadge(rank) {
@@ -144,7 +150,7 @@ export function pathHtml(items, budget, card, empty = "Nothing here yet.") {
   const { inRange, over } = partitionByBudget(items, budget);
   let k = 0;
   const stop = (it, isOver) => `
-    <li class="stop ${k % 2 ? "right" : "left"}${isOver ? " over-budget" : ""}" style="--i:${k++}" data-id="${it.id}" data-list="${it.list}">
+    <li class="stop ${k % 2 ? "right" : "left"}${isOver ? " over-budget" : ""}${it.pending ? " pending" : ""}" style="--i:${k++}" data-id="${it.id}" data-list="${it.list}">
       ${rankBadge(it.rank)}
       <div class="item" tabindex="0" aria-label="${esc(it.title)}: open details">${card(it)}</div>
     </li>`;
@@ -227,7 +233,7 @@ export function budgetField(onChange, initial = null) {
 
 // --- Item detail: the clicked card grows into a full view over a lightly dimmed page ----
 
-function detailHtml(item, { split = false, footer = "", category = null, scope = null } = {}) {
+function detailHtml(item, { split = false, footer = "", notice = "", category = null, scope = null } = {}) {
   const linkPrices = item.links.map((l) => l.price).filter((p) => p != null);
   const cheapest = linkPrices.length ? Math.min(...linkPrices) : null;
   const priciest = linkPrices.length ? Math.max(...linkPrices) : null;
@@ -260,6 +266,7 @@ function detailHtml(item, { split = false, footer = "", category = null, scope =
         <h2 class="detail-title" id="detail-title">${esc(item.title)}</h2>
       </div>
     </div>
+    ${notice}
     <div class="detail-price">
       ${item.effective_price != null ? `<span class="price big">${money(item.effective_price)}</span>` : `<span class="price none">no price yet</span>`}
       ${notes.length ? `<span class="muted">${notes.join(" · ")}</span>` : ""}
@@ -268,6 +275,40 @@ function detailHtml(item, { split = false, footer = "", category = null, scope =
     ${item.links.length ? `<h3 class="detail-sub">Where to get it</h3><ul class="detail-links">${linkRows}</ul>` : ""}
     ${days != null ? `<div class="detail-meta"><span class="muted">${days === 0 ? "Added today" : `On the list for ${days} day${days === 1 ? "" : "s"}`}</span> ${ageBadge(item)}</div>` : ""}
     ${footer}`;
+}
+
+/**
+ * A small yes/no dialog over everything else (the detail view included). Resolves true
+ * for yes; Escape, a click outside or "no" resolve false. Escape doesn't reach the
+ * detail view underneath, so only this dialog closes.
+ */
+export function confirmSmall(message, { yes = "Yes", no = "Cancel" } = {}) {
+  return new Promise((resolve) => {
+    const back = document.createElement("div");
+    back.className = "modal-back soft confirm-back";
+    back.innerHTML = `
+      <div class="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-msg">
+        <p id="confirm-msg">${esc(message)}</p>
+        <div class="modal-foot">
+          <button class="btn ghost small" data-no>${esc(no)}</button>
+          <button class="btn gold small" data-yes>${esc(yes)}</button>
+        </div>
+      </div>`;
+    const prev = document.activeElement;
+    const done = (v) => {
+      window.removeEventListener("keydown", onKey, true);
+      back.remove();
+      prev?.focus?.();
+      resolve(v);
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+    window.addEventListener("keydown", onKey, true);
+    back.addEventListener("mousedown", (e) => { if (e.target === back) { e.stopPropagation(); done(false); } });
+    $("[data-no]", back).addEventListener("click", () => done(false));
+    $("[data-yes]", back).addEventListener("click", () => done(true));
+    document.body.append(back);
+    $("[data-yes]", back).focus();
+  });
 }
 
 /**

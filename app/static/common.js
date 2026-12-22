@@ -148,18 +148,21 @@ export function partitionByBudget(items, budget) {
 /**
  * The <li>s of one path. With a budget, affordable items come first and the rest follow
  * under the budget line, each group in rank order. Rank numbers stay the real ranks.
- * `card(item)` returns the inside of an item's card.
+ * Cards show only the title and price; everything else is in the detail view.
  */
-export function pathHtml(items, budget, card, empty = "Nothing here yet.") {
+export function pathHtml(items, budget, empty = "Nothing here yet.") {
   if (!items.length) return `<li class="empty muted">${esc(empty)}</li>`;
   const { inRange, over } = partitionByBudget(items, budget);
   let k = 0;
   const stop = (it, isOver) => `
     <li class="stop ${k % 2 ? "right" : "left"}${isOver ? " over-budget" : ""}${it.pending ? " pending" : ""}" style="--i:${k++}" data-id="${it.id}" data-list="${it.list}">
       ${rankBadge(it.rank)}
-      <div class="item" tabindex="0" aria-label="${esc(it.title)}: open details">${card(it)}</div>
+      <div class="item" tabindex="0" role="button" aria-label="${esc(it.title)}, ${it.effective_price != null ? money(it.effective_price) : "no price"}${it.pending ? ", pending" : ""}: open details">
+        <div><div class="item-title">${esc(it.title)}</div>${pendingTag(it)}</div>
+        ${priceHtml(it)}
+      </div>
     </li>`;
-  let html = `<li class="path-cap"><span>★ most wanted${budget != null ? ` · ${money(budget, true)} or less` : ""}</span></li>`;
+  let html = budget != null ? `<li class="path-cap"><span>${money(budget, true)} or less</span></li>` : "";
   if (budget != null && !inRange.length) html += `<li class="path-note muted">Nothing here fits ${money(budget, true)} yet.</li>`;
   html += inRange.map((i) => stop(i, false)).join("");
   if (over.length && budget != null) {
@@ -170,7 +173,7 @@ export function pathHtml(items, budget, card, empty = "Nothing here yet.") {
 }
 
 /**
- * Draw the road behind each .path: from the cap down through every rank node, stepping
+ * Draw the road behind each .path: from the cap (if any) down through every rank node, stepping
  * sideways in the gap above each stop. Uses offset* (not getBoundingClientRect) so the
  * stops' entrance animation doesn't skew the measurement.
  */
@@ -213,6 +216,26 @@ export function keepPathsDrawn(shouldDraw = () => true) {
   document.fonts?.ready.then(redraw);
 }
 
+/** The Filter button shown on phones, which opens and closes the filters (always visible on wider screens). */
+export const filterButtonHtml = `<button type="button" class="btn filter-btn" aria-expanded="false" aria-controls="filters">Filter</button>`;
+
+export function wireFilterButton(root) {
+  const btn = $(".filter-btn", root);
+  btn?.addEventListener("click", () => {
+    const open = $("#filters", root).classList.toggle("open");
+    btn.setAttribute("aria-expanded", String(open));
+  });
+}
+
+/** Mark the Filter button with how many filters are on, so a closed one still shows it. */
+export function showFilterCount(...filters) {
+  const btn = $(".filter-btn");
+  if (!btn) return;
+  const n = filters.filter((f) => f != null).length;
+  btn.textContent = n ? `Filter (${n})` : "Filter";
+  btn.classList.toggle("on", n > 0);
+}
+
 /** "Budget $[    ]" filter. Calls onChange(number | null) as the user types. */
 export function budgetField(onChange, initial = null) {
   const el = document.createElement("div");
@@ -244,6 +267,11 @@ function detailHtml(item, { split = false, footer = "", notice = "", category = 
   const priciest = linkPrices.length ? Math.max(...linkPrices) : null;
   const handPriced = item.price != null && cheapest != null && item.price !== cheapest;
   const days = item.created_at ? daysSince(item.created_at) : null;
+  const kicker = [
+    scope ? `#${item.rank + 1} in ${esc(scope)}` : "",
+    split && item.list !== "all" ? `${item.list}s` : "",
+    category && !scope ? `<span class="cat-tag" style="--c:${esc(category.color)}">${esc(category.name)}</span>` : "",
+  ].filter(Boolean).join(" ");
   const notes = [];
   if (handPriced) notes.push(`links from ${money(cheapest)}`);
   if (priciest != null && priciest > cheapest) notes.push(`cheapest link saves ${money(priciest - cheapest)}`);
@@ -266,8 +294,7 @@ function detailHtml(item, { split = false, footer = "", notice = "", category = 
     <div class="detail-head">
       ${rankBadge(item.rank)}
       <div>
-        <div class="kicker">#${item.rank + 1} ${scope ? `in ${esc(scope)}` : "most wanted"}${split && item.list !== "all" ? ` · ${item.list}s` : ""}
-          ${category && !scope ? `<span class="cat-tag" style="--c:${esc(category.color)}">${esc(category.name)}</span>` : ""}</div>
+        ${kicker ? `<div class="kicker">${kicker}</div>` : ""}
         <h2 class="detail-title" id="detail-title">${esc(item.title)}</h2>
       </div>
     </div>

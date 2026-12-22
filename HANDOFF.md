@@ -268,9 +268,8 @@ card layout, the road follows automatically.
   no-cache` (see `no_stale_assets` in `main.py`), so a normal reload gets new files.
 - **Dark Reader** (a browser extension) recolors the site into washed-out grays. Both
   pages include `<meta name="darkreader-lock">` to stop it. Keep it in any new page.
-- **Stacking:** cards animate in, which gives each its own stacking layer. An open `⋯` menu
-  lifts its whole `.stop` with `.stop:has(.menu-pop:not(.hidden)) { z-index: 30 }`. New
-  popovers inside cards need the same treatment.
+- **Stacking:** cards animate in, which gives each its own stacking layer. A popover inside a card
+  would need to lift its whole `.stop` above the ones below it.
 - **Compose interpolation:** `${TUNNEL_TOKEN:-}` must keep its default, or `docker
   compose up` fails even when the tunnel profile is off.
 - **Times are UTC** in the database (`datetime('now')`); `daysSince()` handles it.

@@ -13,7 +13,7 @@ code works, decisions made so far, and what's left.
   questions, and it lands in the right spot. Undo, cancel, keyboard shortcuts (`←`/`→`,
   `1`/`2`, `u`, `esc`). Re-rank any item later the same way.
 - **The path:** the List tab shows items as stops on a winding pixel road, #1 at the top.
-  Click a card to open its detail view (full description, links with the cheapest one marked,
+  Cards show just the title and price; click one for its detail view (picture, category, full description, links with the cheapest one marked,
   days on the list, actions).
 - **Age badges:** "New !" for items under 5 days old, "★ Proven want" for items on the
   list more than 30 days.

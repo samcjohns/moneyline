@@ -227,7 +227,7 @@ export function budgetField(onChange, initial = null) {
 
 // --- Item detail: the clicked card grows into a full view over a lightly dimmed page ----
 
-function detailHtml(item, { split = false, footer = "", category = null } = {}) {
+function detailHtml(item, { split = false, footer = "", category = null, scope = null } = {}) {
   const linkPrices = item.links.map((l) => l.price).filter((p) => p != null);
   const cheapest = linkPrices.length ? Math.min(...linkPrices) : null;
   const priciest = linkPrices.length ? Math.max(...linkPrices) : null;
@@ -255,8 +255,8 @@ function detailHtml(item, { split = false, footer = "", category = null } = {}) 
     <div class="detail-head">
       ${rankBadge(item.rank)}
       <div>
-        <div class="kicker">#${item.rank + 1} most wanted${split && item.list !== "all" ? ` · ${item.list}s` : ""}
-          ${category ? `<span class="cat-tag" style="--c:${esc(category.color)}">${esc(category.name)}</span>` : ""}</div>
+        <div class="kicker">#${item.rank + 1} ${scope ? `in ${esc(scope)}` : "most wanted"}${split && item.list !== "all" ? ` · ${item.list}s` : ""}
+          ${category && !scope ? `<span class="cat-tag" style="--c:${esc(category.color)}">${esc(category.name)}</span>` : ""}</div>
         <h2 class="detail-title" id="detail-title">${esc(item.title)}</h2>
       </div>
     </div>
@@ -340,6 +340,24 @@ export function categoryOf(item, categories) {
 export function categoryTag(item, categories) {
   const c = categoryOf(item, categories);
   return c ? `<span class="cat-tag" style="--c:${esc(c.color)}">${esc(c.name)}</span>` : "";
+}
+
+/**
+ * The items of one ranked list as seen through a category filter. Scoped to a category,
+ * each item's rank becomes its place within that category (#1, #2, …), computed from the
+ * list's order, so the overall rank never shows. Unscoped, items are returned unchanged.
+ * `items` must be in rank order (the API returns them that way).
+ */
+export function scopeToCategory(items, cat) {
+  if (cat == null) return items;
+  return filterByCategory(items, cat).map((it, k) => ({ ...it, rank: k }));
+}
+
+/** Label for a scope, for "#1 in …": the category's name, or "Uncategorized". */
+export function scopeName(cat, categories) {
+  if (cat == null) return null;
+  if (cat === "none") return "Uncategorized";
+  return categories.find((c) => c.id === cat)?.name ?? null;
 }
 
 /** cat: null = everything, "none" = uncategorized, or a category id. */

@@ -3,11 +3,11 @@
 import {
   $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine, ageBadge,
   pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
-  CATEGORY_COLORS, categoryOf, categoryTag, filterByCategory, categoryFilter,
+  CATEGORY_COLORS, categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "./common.js";
 
 const view = $("#view");
-let me = null;      // { owner, auth_required }
+let me = null;      // { user: { name, phone, is_public } | null }
 let S = null;       // /api/state
 let history = null; // /api/history, loaded lazily
 let tab = "list";
@@ -23,7 +23,7 @@ $("#mascot").innerHTML = penny();
 
 async function boot() {
   me = await api("/api/me");
-  if (!me.owner) return renderLogin();
+  if (!me.user) return renderHome();
   $(".tabs").classList.remove("hidden");
   await refresh();
   route();
@@ -81,27 +81,125 @@ function flipMascot() {
 }
 
 // =====================================================================================
-// Login
+// Home (logged out): log in, find someone's list, or sign up
 // =====================================================================================
 
-function renderLogin() {
+const PUBLIC_INFO = "Public: anyone who knows your phone number and full name can find your list "
+  + "from the home page. Private: your list can't be found at all; only people you send a share link "
+  + "to can see it. You can change this later in Settings.";
+
+/** Country code + 10-digit number. The server normalizes and checks it. */
+const phoneField = (id, label, { autocomplete = "tel-national" } = {}) => `
+  <div class="field">
+    <label for="${id}">${label}</label>
+    <div class="phone-input">
+      <span class="plus" aria-hidden="true">+</span>
+      <input name="country" value="1" inputmode="numeric" maxlength="3" pattern="[0-9]{1,3}" required
+        aria-label="Country code" title="Country code" autocomplete="tel-country-code">
+      <input id="${id}" name="phone" type="tel" placeholder="555 123 4567" required autocomplete="${autocomplete}">
+    </div>
+  </div>`;
+
+const infoTip = (id, text) => `
+  <span class="info">
+    <button type="button" class="info-btn" aria-label="What does this mean?" aria-describedby="${id}">i</button>
+    <span class="info-tip" role="tooltip" id="${id}">${esc(text)}</span>
+  </span>`;
+
+function renderHome(mode = "home") {
+  if (mode === "signup") {
+    view.innerHTML = `
+      <form class="panel login signup" id="signup">
+        ${penny("big")}
+        <h2>Make your list</h2>
+        <p class="muted">One account, one ranked wishlist.</p>
+        <div class="field"><label for="su-name">Full name</label>
+          <input id="su-name" name="name" autocomplete="name" placeholder="First Last" maxlength="100" required></div>
+        ${phoneField("su-phone", "Phone number", { autocomplete: "username" })}
+        <div class="field"><label for="su-pw">Password</label>
+          <input id="su-pw" type="password" name="password" autocomplete="new-password" minlength="10" maxlength="128" required>
+          <p class="hint">10+ characters with at least 3 of: lowercase, uppercase, numbers, symbols. Or a passphrase of 16+ characters.
+            Not your name or phone number.</p></div>
+        <div class="field"><label for="su-pw2">Password again</label>
+          <input id="su-pw2" type="password" name="password2" autocomplete="new-password" required></div>
+        <div class="check-row">
+          <label class="check"><input type="checkbox" name="is_public"> Public list</label>
+          ${infoTip("su-public-tip", PUBLIC_INFO)}
+        </div>
+        <button class="btn gold" type="submit">Create account</button>
+        <p class="muted">Already have one? <a href="#" id="to-home">Log in</a></p>
+      </form>`;
+    $("#to-home").addEventListener("click", (e) => { e.preventDefault(); renderHome(); });
+    $("#su-name").focus();
+    $("#signup").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const f = e.target;
+      if (f.password.value !== f.password2.value) return toast("The passwords don't match", true);
+      authSubmit(f, "/api/register", {
+        name: f.name.value, country: f.country.value, phone: f.phone.value,
+        password: f.password.value, is_public: f.is_public.checked,
+      });
+    });
+    return;
+  }
+
   view.innerHTML = `
-    <form class="panel login" id="login">
-      ${penny("big")}
-      <h2>Owner login</h2>
-      <p class="muted">This is the owner view. Got a share link? Use that instead.</p>
-      <div class="field"><input type="password" name="password" placeholder="password" autofocus required></div>
-      <button class="btn gold" type="submit">Let me in</button>
-    </form>`;
-  $("#login").addEventListener("submit", async (e) => {
+    <div class="home">
+      <div class="home-hero">
+        ${penny("big")}
+        <h1>A wishlist in order.</h1>
+        <p class="muted">#1 is the thing they want most.</p>
+      </div>
+      <div class="columns split">
+        <form class="panel" id="login">
+          <div class="panel-head"><h2>Log in</h2></div>
+          ${phoneField("li-phone", "Phone number", { autocomplete: "username" })}
+          <div class="field"><label for="li-pw">Password</label>
+            <input id="li-pw" type="password" name="password" autocomplete="current-password" required></div>
+          <button class="btn gold" type="submit">Let me in</button>
+          <p class="muted">New here? <a href="#" id="to-signup">Make an account</a></p>
+        </form>
+        <form class="panel" id="find">
+          <div class="panel-head"><h2>Find a list</h2></div>
+          ${phoneField("fd-phone", "Their phone number", { autocomplete: "off" })}
+          <div class="field"><label for="fd-name">Their full name</label>
+            <input id="fd-name" name="name" placeholder="First Last" maxlength="100" autocomplete="off" required></div>
+          <button class="btn mint" type="submit">Find it</button>
+          <p class="muted">Only public lists can be found.</p>
+        </form>
+      </div>
+    </div>`;
+  $("#to-signup").addEventListener("click", (e) => { e.preventDefault(); renderHome("signup"); });
+  $("#login").addEventListener("submit", (e) => {
     e.preventDefault();
+    const f = e.target;
+    authSubmit(f, "/api/login", { country: f.country.value, phone: f.phone.value, password: f.password.value });
+  });
+  $("#find").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = f.querySelector("button[type=submit]");
+    btn.disabled = true;
     try {
-      await api("/api/login", { method: "POST", body: { password: e.target.password.value } });
-      location.reload();
+      const { token } = await api("/api/find", { method: "POST", body: { country: f.country.value, phone: f.phone.value, name: f.name.value } });
+      location.href = `/s/${encodeURIComponent(token)}`;
     } catch (err) {
       toast(err.message, true);
+      btn.disabled = false;
     }
   });
+}
+
+async function authSubmit(form, path, body) {
+  const btn = form.querySelector("button[type=submit]");
+  btn.disabled = true;
+  try {
+    await api(path, { method: "POST", body });
+    location.reload();
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+  }
 }
 
 // =====================================================================================
@@ -415,7 +513,7 @@ function renderPaths() {
   if (!box) return;
   box.className = `columns ${S.split ? "split" : ""}`;
   box.innerHTML = activeListNames().map((name) => {
-    const items = filterByCategory(S.lists[name], listCategory);
+    const items = scopeToCategory(S.lists[name], listCategory);
     return `
     <section>
       ${S.split ? `<div class="list-title"><h2>${LIST_NAMES[name]}</h2><span class="pill ${name}">${items.length}</span></div>` : ""}
@@ -459,12 +557,14 @@ function renderList() {
 }
 
 function openItemDetail(id, from) {
-  const item = findItem(id);
+  // Same scope as the path, so the detail shows the same rank as the card.
+  const item = activeListNames().flatMap((n) => scopeToCategory(S.lists[n], listCategory)).find((i) => i.id === id);
   if (!item) return;
   const other = item.list === "need" ? "want" : "need";
   const d = openDetail(item, from, {
     split: S.split,
     category: categoryOf(item, S.categories),
+    scope: scopeName(listCategory, S.categories),
     footer: `
       <div class="modal-foot detail-actions">
         <button class="btn small" data-a="edit">✎ Edit</button>
@@ -821,6 +921,12 @@ function renderSettings() {
         <a class="btn shrink" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
       </div>
       <br><button class="btn small" id="rotate">New link (old one stops working)</button>
+
+      <h3 class="detail-sub share-sub">Share just one category</h3>
+      <p class="muted">A category link shows only that category, ranked #1, #2, #3… within it.
+        Nothing else on your list is sent to people who open it. Handy for a gift registry.</p>
+      ${S.categories.length ? `<ul class="cat-share-list">${S.categories.map(categoryShareRow).join("")}</ul>`
+        : `<p class="muted">Make a category below, then come back here to share it.</p>`}
     </div>
     <div class="panel">
       <div class="panel-head"><h2>Categories</h2></div>
@@ -849,21 +955,119 @@ function renderSettings() {
         : "Split your list into needs (real gaps) and wants (everything else). Each keeps its order and you're never asked to weigh one against the other."}</p>
       <button class="btn ${S.split ? "" : "mint"}" id="split">${S.split ? "Merge into one list" : "Split into needs & wants"}</button>
     </div>
-    ${me.auth_required ? `<div class="panel"><div class="panel-head"><h2>Session</h2></div><button class="btn" id="logout">Log out</button></div>` : `
-    <div class="panel"><div class="panel-head"><h2>Session</h2></div>
-      <p class="muted">No OWNER_PASSWORD is set, so this owner view is open to anyone who can reach it. Fine on localhost; set one before exposing it.</p></div>`}`;
+    <div class="panel">
+      <div class="panel-head"><h2>Account</h2><span class="spacer"></span>
+        <span class="pill ${me.user.is_public ? "need" : ""}">${me.user.is_public ? "public" : "private"}</span></div>
+      <p>${esc(me.user.name)} <span class="muted">· ${esc(me.user.phone)}</span></p>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="is-public" ${me.user.is_public ? "checked" : ""}> Public list</label>
+        ${infoTip("set-public-tip", PUBLIC_INFO)}
+      </div>
+      <p class="muted">${me.user.is_public
+        ? "People who know your phone number and full name can find your list from the home page."
+        : "Nobody can find your list. Your share links above still work for whoever you send them to."}</p>
+      <div class="account-actions">
+        <button class="btn" id="logout">Log out</button>
+        <button class="btn" id="change-pw">Change password</button>
+        <span class="spacer"></span>
+        <button class="btn ghost danger" id="delete-account">Delete account</button>
+      </div>
+    </div>`;
 
   $("#copy").addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(url); toast("Copied!"); }
     catch { $("#share-url").select(); toast("Press Ctrl+C to copy"); }
   });
+  wireCategoryShares();
   $("#rotate").addEventListener("click", (e) => {
     if (!e.target.dataset.armed) { e.target.dataset.armed = "1"; e.target.textContent = "Sure? Click again"; return; }
     act(() => api("/api/share/rotate", { method: "POST" }), "New share link made");
   });
   $("#split").addEventListener("click", () => (S.split ? mergeLists() : splitList(count)));
   wireCategorySettings();
-  $("#logout")?.addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); location.reload(); });
+  $("#is-public").addEventListener("change", async (e) => {
+    try {
+      me = await api("/api/account", { method: "PUT", body: { is_public: e.target.checked } });
+      toast(me.user.is_public ? "Your list can be found now" : "Your list is private now");
+      render();
+    } catch (err) {
+      if (err.status === 401) return location.reload();
+      e.target.checked = !e.target.checked;
+      toast(err.message, true);
+    }
+  });
+  $("#logout").addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); location.reload(); });
+  $("#change-pw").addEventListener("click", changePassword);
+  $("#delete-account").addEventListener("click", deleteAccount);
+}
+
+/** Submit a modal form; keeps the modal open and shows the error if the server says no. */
+function modalForm(m, onSubmit) {
+  const form = $("form", m.el);
+  form.querySelector("[data-close]").addEventListener("click", () => m.close());
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true;
+    try {
+      await onSubmit(form);
+    } catch (err) {
+      if (err.status === 401) return location.reload();
+      toast(err.message, true);
+      btn.disabled = false;
+    }
+  });
+}
+
+function changePassword() {
+  const m = openModal(`
+    <form>
+      <div class="panel-head"><h2>Change password</h2></div>
+      <div class="field"><label for="pw-cur">Current password</label>
+        <input id="pw-cur" type="password" name="current" autocomplete="current-password" required autofocus></div>
+      <div class="field"><label for="pw-new">New password</label>
+        <input id="pw-new" type="password" name="new" autocomplete="new-password" minlength="10" maxlength="128" required>
+        <p class="hint">10+ characters with at least 3 of: lowercase, uppercase, numbers, symbols. Or a passphrase of 16+ characters.
+          Not your name or phone number.</p></div>
+      <div class="field"><label for="pw-new2">New password again</label>
+        <input id="pw-new2" type="password" name="new2" autocomplete="new-password" required></div>
+      <p class="muted">You'll stay logged in here. Every other device gets logged out.</p>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-close>Cancel</button>
+        <button class="btn gold" type="submit">Change it</button></div>
+    </form>`);
+  modalForm(m, async (f) => {
+    if (f.new.value !== f.new2.value) {
+      f.querySelector("button[type=submit]").disabled = false;
+      return toast("The new passwords don't match", true);
+    }
+    await api("/api/account/password", { method: "PUT", body: { current: f.current.value, new: f.new.value } });
+    m.close();
+    toast("Password changed");
+  });
+}
+
+function deleteAccount() {
+  const active = activeListNames().reduce((n, k) => n + S.lists[k].length, 0);
+  const m = openModal(`
+    <form>
+      <div class="panel-head"><h2>Delete account?</h2></div>
+      <p>This deletes your account and everything on it, for good:</p>
+      <ul class="delete-list">
+        <li>${active} item${active === 1 ? "" : "s"} on your list, plus your history</li>
+        <li>${S.categories.length} categor${S.categories.length === 1 ? "y" : "ies"}</li>
+        <li>Your share links stop working</li>
+      </ul>
+      <p class="danger-text">There's no undo.</p>
+      <div class="field"><label for="del-pw">Enter your password to confirm</label>
+        <input id="del-pw" type="password" name="password" autocomplete="current-password" required autofocus></div>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-close>Keep my account</button>
+        <button class="btn pink" type="submit">Delete forever</button></div>
+    </form>`);
+  modalForm(m, async (f) => {
+    await api("/api/account", { method: "DELETE", body: { password: f.password.value } });
+    location.hash = "";
+    location.reload();
+  });
 }
 
 function splitList(count) {
@@ -961,5 +1165,60 @@ function wireCategorySettings() {
         act(() => api(`/api/categories/${c.id}`, { method: "DELETE" }), `Deleted ${c.name}`);
       });
     }
+  });
+}
+
+
+function categoryShareRow(c) {
+  const token = S.category_links[c.id];
+  const n = activeListNames().reduce((k, l) => k + S.lists[l].filter((i) => i.category_id === c.id).length, 0);
+  const url = token ? `${location.origin}/s/${token}` : "";
+  return `
+    <li data-cat="${c.id}">
+      <div class="cat-share-head">
+        <span class="cat-tag" style="--c:${esc(c.color)}">${esc(c.name)}</span>
+        <span class="muted">${n} on list</span>
+        <span class="spacer"></span>
+        ${token
+          ? `<button class="btn small" data-s="rotate">New link</button>
+             <button class="btn ghost small" data-s="off">Turn off</button>`
+          : `<button class="btn small mint" data-s="make">Make link</button>`}
+      </div>
+      ${token ? `
+      <div class="share-url">
+        <input readonly value="${esc(url)}" aria-label="Share link for ${esc(c.name)}">
+        <button class="btn gold shrink small" data-s="copy">Copy</button>
+        <a class="btn shrink small" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
+      </div>` : ""}
+    </li>`;
+}
+
+function wireCategoryShares() {
+  $$(".cat-share-list [data-s]").forEach((el) => {
+    const row = el.closest("[data-cat]");
+    const c = S.categories.find((x) => x.id === Number(row.dataset.cat));
+    const armed = (label) => {
+      if (el.dataset.armed) return true;
+      el.dataset.armed = "1";
+      el.textContent = label;
+      return false;
+    };
+    el.addEventListener("click", async () => {
+      switch (el.dataset.s) {
+        case "make":
+          return act(() => api(`/api/categories/${c.id}/share`, { method: "POST" }), `${c.name} link made`);
+        case "rotate":
+          if (!armed("Sure? Old link stops")) return;
+          return act(() => api(`/api/categories/${c.id}/share`, { method: "POST" }), `New ${c.name} link made`);
+        case "off":
+          if (!armed("Sure? Link stops working")) return;
+          return act(() => api(`/api/categories/${c.id}/share`, { method: "DELETE" }), `${c.name} link turned off`);
+        case "copy": {
+          const input = $("input", row);
+          try { await navigator.clipboard.writeText(input.value); toast("Copied!"); }
+          catch { input.select(); toast("Press Ctrl+C to copy"); }
+        }
+      }
+    });
   });
 }

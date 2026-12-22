@@ -1,7 +1,13 @@
 # Ranked Wishlist: Concept
 
 ## One-liner
-
+Charger
+no price
+· new today
+￼⋯
+2
+Espresso machine
+$400.00
 A wishlist that won't let you add an item without saying how much you want it
 compared to everything else. You end up with a strictly ordered list. You can
 check it against your budget, and the people you share it with can see right

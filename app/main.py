@@ -4,8 +4,12 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 import sqlite3
+import time
+import unicodedata
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
@@ -19,18 +23,16 @@ from . import db
 
 log = logging.getLogger("moneyline")
 STATIC = Path(__file__).parent / "static"
-OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "")
 COOKIE = "ml_session"
 # Set COOKIE_SECURE=1 when served over HTTPS (e.g. behind the Cloudflare tunnel).
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
 
 
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    if not OWNER_PASSWORD:
-        log.warning("OWNER_PASSWORD is not set: the owner view is open to anyone who can reach it.")
+    if os.environ.get("OWNER_PASSWORD"):
+        log.warning("OWNER_PASSWORD is no longer used: people sign up for accounts instead.")
     yield
 
 
@@ -46,52 +48,302 @@ async def no_stale_assets(request: Request, call_next):
     return response
 
 
-# --- Auth ------------------------------------------------------------------------
+# --- Rate limiting -----------------------------------------------------------------
+# In memory, per client IP (uvicorn runs with --proxy-headers, so behind the tunnel this
+# is the visitor's address). Enough for one process; it resets on restart.
+
+_hits: dict[tuple[str, str], deque] = defaultdict(deque)
 
 
-def session_value() -> str:
+def rate_limit(request: Request, bucket: str, limit: int, window: int) -> None:
+    now = time.monotonic()
+    q = _hits[(bucket, request.client.host if request.client else "?")]
+    while q and q[0] <= now - window:
+        q.popleft()
+    if len(q) >= limit:
+        raise HTTPException(429, "Too many tries. Wait a few minutes and try again.")
+    q.append(now)
+
+
+# --- Phone numbers, names and passwords ----------------------------------------------
+
+
+def normalize_phone(country: str, number: str) -> str:
+    """Country code (1-3 digits) + a 10-digit number -> E.164, e.g. '+15551234567'."""
+    cc = re.sub(r"\D", "", country)
+    digits = re.sub(r"\D", "", number)
+    if not re.fullmatch(r"[1-9]\d{0,2}", cc):
+        raise HTTPException(400, "Enter a country code of 1 to 3 digits, like 1 or 44")
+    if len(digits) == 10 + len(cc) and digits.startswith(cc):
+        digits = digits[len(cc):]  # they typed the country code again
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]  # national trunk prefix, as in 07700 900123
+    if len(digits) != 10:
+        raise HTTPException(400, "Enter a 10-digit phone number (not counting the country code)")
+    return f"+{cc}{digits}"
+
+
+def clean_name(name: str) -> str:
+    return " ".join(name.split())
+
+
+def name_key(name: str) -> str:
+    """How names are compared: case, accents, punctuation and spacing don't matter."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+    return " ".join(re.sub(r"[^\w\s]|_", " ", plain).split())
+
+
+def check_full_name(name: str) -> str:
+    name = clean_name(name)
+    words = [w for w in name.split() if any(c.isalpha() for c in w)]
+    if len(words) < 2:
+        raise HTTPException(400, "Enter your full name: first and last")
+    return name
+
+
+COMMON_PASSWORDS = {
+    "password", "password1", "password12", "password123", "password1234", "passw0rd",
+    "qwertyuiop", "qwerty123", "1234567890", "0123456789", "iloveyou", "letmein123",
+    "welcome123", "abc1234567", "1q2w3e4r5t", "qwerty1234", "trustno1", "changeme",
+    "moneyline", "moneyline1", "wishlist", "wishlist1",
+}
+
+
+def check_password(pw: str, name: str, phone: str) -> None:
+    """A 'safe' password: long, varied, and not built from the account's own details."""
+    def bad(msg: str):
+        raise HTTPException(400, msg)
+
+    if len(pw) < 10:
+        bad("Use a password of at least 10 characters")
+    if len(pw) > 128:
+        bad("Use a password of at most 128 characters")
+    kinds = sum(bool(re.search(r, pw)) for r in (r"[a-z]", r"[A-Z]", r"\d", r"[^A-Za-z0-9]"))
+    if len(pw) < 16 and kinds < 3:
+        bad("Mix at least 3 of: lowercase, uppercase, numbers, symbols. Or use a passphrase of 16+ characters")
+    if len(set(pw)) < 5:
+        bad("That password repeats too few characters")
+    low = pw.casefold()
+    if low in COMMON_PASSWORDS or re.sub(r"[\d\W_]+$", "", low) in COMMON_PASSWORDS:
+        bad("That password is too common")
+    if phone[-10:] in re.sub(r"\D", "", pw) or phone[-7:] in pw:
+        bad("Don't use your phone number in your password")
+    if any(len(part) >= 3 and part in low for part in name_key(name).split()):
+        bad("Don't use your name in your password")
+
+
+# scrypt from the standard library: memory-hard, no extra dependency.
+SCRYPT = {"n": 2**14, "r": 8, "p": 1}
+
+
+def hash_password(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(pw.encode(), salt=salt, **SCRYPT, dklen=32)
+    return f"scrypt${SCRYPT['n']}${SCRYPT['r']}${SCRYPT['p']}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(pw: str, stored: str) -> bool:
+    _, n, r, p, salt, digest = stored.split("$")
+    test = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), dklen=32)
+    return hmac.compare_digest(test.hex(), digest)
+
+
+# Checked against when the phone number has no account, so a wrong number takes as long
+# as a wrong password and response times don't reveal who has an account.
+DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
+# --- Sessions --------------------------------------------------------------------
+# The cookie is "<user id>.<HMAC of the id and password hash>". Nothing is stored
+# server-side; changing the password (or the session secret) logs that account out.
+
+
+def session_secret() -> bytes:
     with db.read() as conn:
-        secret = db.get_setting(conn, "session_secret")
-    # Changing OWNER_PASSWORD invalidates existing sessions.
-    return hmac.new(secret.encode(), b"owner:" + OWNER_PASSWORD.encode(), hashlib.sha256).hexdigest()
+        return db.get_setting(conn, "session_secret").encode()
 
 
-def is_owner(request: Request) -> bool:
-    if not OWNER_PASSWORD:
-        return True
-    cookie = request.cookies.get(COOKIE, "")
-    return bool(cookie) and hmac.compare_digest(cookie, session_value())
+def sign(user: sqlite3.Row) -> str:
+    mac = hmac.new(session_secret(), f"{user['id']}:{user['password_hash']}".encode(), hashlib.sha256)
+    return f"{user['id']}.{mac.hexdigest()}"
 
 
-def require_owner(request: Request) -> None:
-    if not is_owner(request):
+def session_user(request: Request) -> Optional[sqlite3.Row]:
+    raw = request.cookies.get(COOKIE, "")
+    uid, _, _ = raw.partition(".")
+    if not uid.isdigit():
+        return None
+    with db.read() as conn:
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (int(uid),)).fetchone()
+    if user and hmac.compare_digest(raw, sign(user)):
+        return user
+    return None
+
+
+def current_user(request: Request) -> sqlite3.Row:
+    user = session_user(request)
+    if not user:
         raise HTTPException(401, "Log in first")
+    return user
 
 
-class Login(BaseModel):
-    password: str
+def start_session(response: Response, user: sqlite3.Row) -> None:
+    response.set_cookie(
+        COOKIE, sign(user), httponly=True, samesite="strict", secure=COOKIE_SECURE,
+        max_age=60 * 60 * 24 * 90,
+    )
+
+
+def account(user: sqlite3.Row) -> dict:
+    return {"name": user["name"], "phone": user["phone"], "is_public": bool(user["is_public"])}
+
+
+class PhoneIn(BaseModel):
+    country: str = Field(default="1", max_length=8)
+    phone: str = Field(min_length=1, max_length=32)
+
+
+class Register(PhoneIn):
+    name: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+    is_public: bool = False
+
+
+class Login(PhoneIn):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class FindIn(PhoneIn):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class AccountIn(BaseModel):
+    is_public: bool
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=1, max_length=200)
+
+
+class AccountDelete(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
 
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"owner": is_owner(request), "auth_required": bool(OWNER_PASSWORD)}
+    user = session_user(request)
+    return {"user": account(user) if user else None}
+
+
+@app.post("/api/register", status_code=201)
+def register(body: Register, request: Request, response: Response):
+    phone = normalize_phone(body.country, body.phone)
+    name = check_full_name(body.name)
+    check_password(body.password, name, phone)
+    # Counted only once the form is valid, so fixing a weak password doesn't use up tries.
+    # It still caps new accounts and "already has an account" probes per address.
+    rate_limit(request, "register", 10, 3600)
+    with db.tx() as conn:
+        first = not conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+        try:
+            cur = conn.execute(
+                "INSERT INTO users (phone, name, password_hash, is_public, share_token) VALUES (?, ?, ?, ?, ?)",
+                (phone, name, hash_password(body.password), int(body.is_public), secrets.token_urlsafe(18)),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "That phone number already has an account. Log in instead.")
+        if first:
+            db.adopt_legacy_data(conn, cur.lastrowid)
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    start_session(response, user)
+    return {"user": account(user)}
 
 
 @app.post("/api/login")
-def login(body: Login, response: Response):
-    if not OWNER_PASSWORD or not secrets.compare_digest(body.password, OWNER_PASSWORD):
-        raise HTTPException(401, "Wrong password")
-    response.set_cookie(
-        COOKIE, session_value(), httponly=True, samesite="strict", secure=COOKIE_SECURE,
-        max_age=60 * 60 * 24 * 90,
-    )
-    return {"ok": True}
+def login(body: Login, request: Request, response: Response):
+    rate_limit(request, "login", 10, 300)
+    phone = normalize_phone(body.country, body.phone)
+    with db.read() as conn:
+        user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
+    ok = verify_password(body.password, user["password_hash"] if user else DUMMY_HASH)
+    if not (user and ok):
+        raise HTTPException(401, "Wrong phone number or password")
+    start_session(response, user)
+    return {"user": account(user)}
 
 
 @app.post("/api/logout")
 def logout(response: Response):
     response.delete_cookie(COOKIE)
     return {"ok": True}
+
+
+@app.put("/api/account")
+def update_account(body: AccountIn, user=Depends(current_user)):
+    with db.tx() as conn:
+        conn.execute("UPDATE users SET is_public = ? WHERE id = ?", (int(body.is_public), user["id"]))
+        return {"user": account(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())}
+
+
+def require_password(request: Request, user: sqlite3.Row, password: str) -> None:
+    """Re-check the password before changing or deleting an account."""
+    rate_limit(request, f"reauth:{user['id']}", 10, 300)
+    if not verify_password(password, user["password_hash"]):
+        raise HTTPException(403, "Your current password is wrong")
+
+
+@app.put("/api/account/password")
+def change_password(body: PasswordChange, request: Request, response: Response, user=Depends(current_user)):
+    """Sessions are signed with the password hash, so this logs out every other device.
+    This one gets a fresh cookie and stays logged in."""
+    require_password(request, user, body.current)
+    check_password(body.new, user["name"], user["phone"])
+    if body.new == body.current:
+        raise HTTPException(400, "That's the same as your current password")
+    with db.tx() as conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new), user["id"]))
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+    start_session(response, updated)
+    return {"ok": True}
+
+
+@app.delete("/api/account")
+def delete_account(body: AccountDelete, request: Request, response: Response, user=Depends(current_user)):
+    """Delete the account and everything on its list. Can't be undone.
+
+    The deletes are explicit rather than left to ON DELETE CASCADE, so they don't depend
+    on how an older database's columns were added.
+    """
+    require_password(request, user, body.password)
+    uid = user["id"]
+    with db.tx() as conn:
+        conn.execute("DELETE FROM links WHERE item_id IN (SELECT id FROM items WHERE user_id = ?)", (uid,))
+        conn.execute("DELETE FROM items WHERE user_id = ?", (uid,))
+        conn.execute("DELETE FROM share_links WHERE category_id IN (SELECT id FROM categories WHERE user_id = ?)", (uid,))
+        conn.execute("DELETE FROM categories WHERE user_id = ?", (uid,))
+        conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@app.post("/api/find")
+def find(body: FindIn, request: Request):
+    """Locate a public list by phone number, confirmed by the owner's name.
+
+    Private accounts, unknown numbers and wrong names all get the same answer, so
+    this can't be used to learn whether a number has an account.
+    """
+    rate_limit(request, "find", 20, 600)
+    phone = normalize_phone(body.country, body.phone)
+    with db.read() as conn:
+        user = conn.execute(
+            "SELECT name, share_token FROM users WHERE phone = ? AND is_public = 1", (phone,)
+        ).fetchone()
+    if not user or not hmac.compare_digest(name_key(user["name"]), name_key(body.name)):
+        raise HTTPException(404, "No public list matches that phone number and name.")
+    return {"token": user["share_token"]}
 
 
 # --- Models ----------------------------------------------------------------------
@@ -156,8 +408,8 @@ class SplitIn(BaseModel):
 # --- Serialization ---------------------------------------------------------------
 
 
-def item_rows(conn, where: str, params=()) -> list[dict]:
-    items = [dict(r) for r in conn.execute(f"SELECT * FROM items WHERE {where}", params)]
+def item_rows(conn, user_id: int, where: str, params=()) -> list[dict]:
+    items = [dict(r) for r in conn.execute(f"SELECT * FROM items WHERE user_id = ? AND {where}", (user_id, *params))]
     if not items:
         return []
     ids = [i["id"] for i in items]
@@ -173,23 +425,27 @@ def item_rows(conn, where: str, params=()) -> list[dict]:
     return items
 
 
-def active_lists(conn) -> dict[str, list[dict]]:
-    items = item_rows(conn, "status = 'active' ORDER BY list, rank, id")
+def active_lists(conn, user_id: int) -> dict[str, list[dict]]:
+    items = item_rows(conn, user_id, "status = 'active' ORDER BY list, rank, id")
     out: dict[str, list[dict]] = {"all": [], "want": [], "need": []}
     for item in items:
         out[item["list"]].append(item)
     return out
 
 
-def get_item(conn, item_id: int) -> dict:
-    rows = item_rows(conn, "id = ?", (item_id,))
+def get_item(conn, user_id: int, item_id: int) -> dict:
+    rows = item_rows(conn, user_id, "id = ?", (item_id,))
     if not rows:
         raise HTTPException(404, "No such item")
     return rows[0]
 
 
-def check_list(conn, list_name: str) -> None:
-    split = db.get_setting(conn, "split") == "1"
+def is_split(conn, user_id: int) -> bool:
+    return bool(conn.execute("SELECT split FROM users WHERE id = ?", (user_id,)).fetchone()["split"])
+
+
+def check_list(conn, user_id: int, list_name: str) -> None:
+    split = is_split(conn, user_id)
     if split and list_name == "all":
         raise HTTPException(400, "Pick 'want' or 'need': the list is split")
     if not split and list_name != "all":
@@ -206,47 +462,68 @@ def save_links(conn, item_id: int, links: list[LinkIn]) -> None:
 
 
 # --- Owner API -------------------------------------------------------------------
+# Every route acts on the logged-in account's own list. Every query that takes an id
+# from the request also filters by user_id, so one account can't touch another's rows.
 
-owner = [Depends(require_owner)]
+
+def state_for(conn, user_id: int) -> dict:
+    u = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return {
+        "split": bool(u["split"]),
+        "budget": u["budget"],
+        "curve": u["curve"],
+        "share_token": u["share_token"],
+        "categories": categories(conn, user_id),
+        "category_links": {
+            r["category_id"]: r["token"]
+            for r in conn.execute(
+                "SELECT s.category_id, s.token FROM share_links s JOIN categories c ON c.id = s.category_id "
+                "WHERE c.user_id = ?", (user_id,),
+            )
+        },
+        "lists": active_lists(conn, user_id),
+    }
 
 
-@app.get("/api/state", dependencies=owner)
-def state():
+def state(user_id: int) -> dict:
     with db.read() as conn:
-        return {
-            "split": db.get_setting(conn, "split") == "1",
-            "budget": float(b) if (b := db.get_setting(conn, "budget")) else None,
-            "curve": db.get_setting(conn, "curve"),
-            "share_token": db.get_setting(conn, "share_token"),
-            "categories": categories(conn),
-            "lists": active_lists(conn),
-        }
+        return state_for(conn, user_id)
+
+
+@app.get("/api/state")
+def get_state(user=Depends(current_user)):
+    return state(user["id"])
 
 
 # --- Categories ------------------------------------------------------------------
 
 
-def categories(conn) -> list[dict]:
-    return [dict(r) for r in conn.execute("SELECT id, name, color FROM categories ORDER BY name COLLATE NOCASE")]
+def categories(conn, user_id: int) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT id, name, color FROM categories WHERE user_id = ? ORDER BY name COLLATE NOCASE", (user_id,)
+    )]
 
 
-def check_category(conn, category_id: Optional[int]) -> Optional[int]:
+def check_category(conn, user_id: int, category_id: Optional[int]) -> Optional[int]:
     if category_id is not None and not conn.execute(
-        "SELECT 1 FROM categories WHERE id = ?", (category_id,)
+        "SELECT 1 FROM categories WHERE id = ? AND user_id = ?", (category_id, user_id)
     ).fetchone():
         raise HTTPException(400, "That category doesn't exist")
     return category_id
 
 
-def save_category(conn, body: CategoryIn, category_id: Optional[int] = None) -> dict:
+def save_category(conn, user_id: int, body: CategoryIn, category_id: Optional[int] = None) -> dict:
     name = " ".join(body.name.split())
     try:
         if category_id is None:
-            cur = conn.execute("INSERT INTO categories (name, color) VALUES (?, ?)", (name, body.color))
+            cur = conn.execute(
+                "INSERT INTO categories (user_id, name, color) VALUES (?, ?, ?)", (user_id, name, body.color)
+            )
             category_id = cur.lastrowid
         else:
             cur = conn.execute(
-                "UPDATE categories SET name = ?, color = ? WHERE id = ?", (name, body.color, category_id)
+                "UPDATE categories SET name = ?, color = ? WHERE id = ? AND user_id = ?",
+                (name, body.color, category_id, user_id),
             )
             if not cur.rowcount:
                 raise HTTPException(404, "No such category")
@@ -255,124 +532,155 @@ def save_category(conn, body: CategoryIn, category_id: Optional[int] = None) -> 
     return dict(conn.execute("SELECT id, name, color FROM categories WHERE id = ?", (category_id,)).fetchone())
 
 
-@app.post("/api/categories", dependencies=owner, status_code=201)
-def create_category(body: CategoryIn):
+@app.post("/api/categories", status_code=201)
+def create_category(body: CategoryIn, user=Depends(current_user)):
     with db.tx() as conn:
-        return save_category(conn, body)
+        return save_category(conn, user["id"], body)
 
 
-@app.put("/api/categories/{category_id}", dependencies=owner)
-def update_category(category_id: int, body: CategoryIn):
+@app.put("/api/categories/{category_id}")
+def update_category(category_id: int, body: CategoryIn, user=Depends(current_user)):
     with db.tx() as conn:
-        return save_category(conn, body, category_id)
+        return save_category(conn, user["id"], body, category_id)
 
 
-@app.delete("/api/categories/{category_id}", dependencies=owner, status_code=204)
-def delete_category(category_id: int):
+@app.delete("/api/categories/{category_id}", status_code=204)
+def delete_category(category_id: int, user=Depends(current_user)):
     """Items in it become uncategorized (ON DELETE SET NULL); nothing else changes."""
     with db.tx() as conn:
-        conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+        conn.execute("DELETE FROM categories WHERE id = ? AND user_id = ?", (category_id, user["id"]))
 
 
-@app.get("/api/history", dependencies=owner)
-def history():
+@app.get("/api/history")
+def history(user=Depends(current_user)):
     with db.read() as conn:
-        return item_rows(conn, "status != 'active' ORDER BY closed_at DESC, id DESC")
+        return item_rows(conn, user["id"], "status != 'active' ORDER BY closed_at DESC, id DESC")
 
 
-@app.post("/api/items", dependencies=owner, status_code=201)
-def create_item(body: ItemCreate):
+@app.post("/api/items", status_code=201)
+def create_item(body: ItemCreate, user=Depends(current_user)):
+    uid = user["id"]
     with db.tx() as conn:
-        check_list(conn, body.list)
+        check_list(conn, uid, body.list)
         cur = conn.execute(
-            "INSERT INTO items (title, description, price, list, category_id) VALUES (?, ?, ?, ?, ?)",
-            (body.title.strip(), body.description.strip(), body.price, body.list, check_category(conn, body.category_id)),
+            "INSERT INTO items (user_id, title, description, price, list, category_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, body.title.strip(), body.description.strip(), body.price, body.list,
+             check_category(conn, uid, body.category_id)),
         )
         item_id = cur.lastrowid
         save_links(conn, item_id, body.links)
-        db.place(conn, item_id, body.list, body.position)
-        return get_item(conn, item_id)
+        db.place(conn, uid, item_id, body.list, body.position)
+        return get_item(conn, uid, item_id)
 
 
-@app.put("/api/items/{item_id}", dependencies=owner)
-def update_item(item_id: int, body: ItemFields):
+@app.put("/api/items/{item_id}")
+def update_item(item_id: int, body: ItemFields, user=Depends(current_user)):
+    uid = user["id"]
     with db.tx() as conn:
-        get_item(conn, item_id)
+        get_item(conn, uid, item_id)
         conn.execute(
-            "UPDATE items SET title = ?, description = ?, price = ?, category_id = ? WHERE id = ?",
-            (body.title.strip(), body.description.strip(), body.price, check_category(conn, body.category_id), item_id),
+            "UPDATE items SET title = ?, description = ?, price = ?, category_id = ? WHERE id = ? AND user_id = ?",
+            (body.title.strip(), body.description.strip(), body.price,
+             check_category(conn, uid, body.category_id), item_id, uid),
         )
         save_links(conn, item_id, body.links)
-        return get_item(conn, item_id)
+        return get_item(conn, uid, item_id)
 
 
-@app.post("/api/items/{item_id}/place", dependencies=owner)
-def place_item(item_id: int, body: Placement):
+@app.post("/api/items/{item_id}/place")
+def place_item(item_id: int, body: Placement, user=Depends(current_user)):
     """Re-rank, move between want/need, or restore from history: all end in a placement."""
+    uid = user["id"]
     with db.tx() as conn:
-        get_item(conn, item_id)
-        check_list(conn, body.list)
-        conn.execute("UPDATE items SET status = 'active', closed_at = NULL WHERE id = ?", (item_id,))
-        db.place(conn, item_id, body.list, body.position)
-        return get_item(conn, item_id)
+        get_item(conn, uid, item_id)
+        check_list(conn, uid, body.list)
+        conn.execute("UPDATE items SET status = 'active', closed_at = NULL WHERE id = ? AND user_id = ?", (item_id, uid))
+        db.place(conn, uid, item_id, body.list, body.position)
+        return get_item(conn, uid, item_id)
 
 
-@app.post("/api/items/{item_id}/status", dependencies=owner)
-def change_status(item_id: int, body: StatusChange):
+@app.post("/api/items/{item_id}/status")
+def change_status(item_id: int, body: StatusChange, user=Depends(current_user)):
+    uid = user["id"]
     with db.tx() as conn:
-        item = get_item(conn, item_id)
+        item = get_item(conn, uid, item_id)
         conn.execute(
-            "UPDATE items SET status = ?, rank = NULL, closed_at = datetime('now') WHERE id = ?",
-            (body.status, item_id),
+            "UPDATE items SET status = ?, rank = NULL, closed_at = datetime('now') WHERE id = ? AND user_id = ?",
+            (body.status, item_id, uid),
         )
-        db.close_gap(conn, item["list"])
-        return get_item(conn, item_id)
+        db.close_gap(conn, uid, item["list"])
+        return get_item(conn, uid, item_id)
 
 
-@app.delete("/api/items/{item_id}", dependencies=owner, status_code=204)
-def delete_item(item_id: int):
+@app.delete("/api/items/{item_id}", status_code=204)
+def delete_item(item_id: int, user=Depends(current_user)):
+    uid = user["id"]
     with db.tx() as conn:
-        item = get_item(conn, item_id)
-        conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
-        db.close_gap(conn, item["list"])
+        item = get_item(conn, uid, item_id)
+        conn.execute("DELETE FROM items WHERE id = ? AND user_id = ?", (item_id, uid))
+        db.close_gap(conn, uid, item["list"])
 
 
-@app.put("/api/settings", dependencies=owner)
-def update_settings(body: SettingsIn):
+@app.put("/api/settings")
+def update_settings(body: SettingsIn, user=Depends(current_user)):
     with db.tx() as conn:
         if "budget" in body.model_fields_set:
-            db.set_setting(conn, "budget", "" if body.budget is None else str(body.budget))
+            conn.execute("UPDATE users SET budget = ? WHERE id = ?", (body.budget, user["id"]))
         if body.curve:
-            db.set_setting(conn, "curve", body.curve)
-    return state()
+            conn.execute("UPDATE users SET curve = ? WHERE id = ?", (body.curve, user["id"]))
+        return state_for(conn, user["id"])
 
 
-@app.post("/api/split", dependencies=owner)
-def set_split(body: SplitIn):
+@app.post("/api/split")
+def set_split(body: SplitIn, user=Depends(current_user)):
+    uid = user["id"]
     with db.tx() as conn:
-        split = db.get_setting(conn, "split") == "1"
+        split = is_split(conn, uid)
         if body.enabled == split:
             raise HTTPException(400, "Already " + ("split" if split else "merged"))
         if body.enabled:
-            ids = db.ordered_ids(conn, "all")
+            ids = db.ordered_ids(conn, uid, "all")
             if set(body.tags) != set(ids):
                 raise HTTPException(400, "Tag every item as want or need")
             for name in ("want", "need"):
                 db.write_ranks(conn, name, [i for i in ids if body.tags[i] == name])
         else:
-            ids = db.ordered_ids(conn, "want") + db.ordered_ids(conn, "need")
+            ids = db.ordered_ids(conn, uid, "want") + db.ordered_ids(conn, uid, "need")
             if sorted(body.order) != sorted(ids):
                 raise HTTPException(400, "The merged order must contain every item once")
             db.write_ranks(conn, "all", body.order)
-        db.set_setting(conn, "split", "1" if body.enabled else "0")
-    return state()
+        conn.execute("UPDATE users SET split = ? WHERE id = ?", (int(body.enabled), uid))
+        return state_for(conn, uid)
 
 
-@app.post("/api/share/rotate", dependencies=owner)
-def rotate_share():
+@app.post("/api/share/rotate")
+def rotate_share(user=Depends(current_user)):
     with db.tx() as conn:
-        db.set_setting(conn, "share_token", secrets.token_urlsafe(18))
-    return state()
+        conn.execute("UPDATE users SET share_token = ? WHERE id = ?", (secrets.token_urlsafe(18), user["id"]))
+        return state_for(conn, user["id"])
+
+
+@app.post("/api/categories/{category_id}/share")
+def share_category(category_id: int, user=Depends(current_user)):
+    """Make a share link for one category, or replace its link (the old one stops working)."""
+    with db.tx() as conn:
+        check_category(conn, user["id"], category_id)
+        conn.execute(
+            "INSERT INTO share_links (token, category_id) VALUES (?, ?) "
+            "ON CONFLICT (category_id) DO UPDATE SET token = excluded.token, created_at = datetime('now')",
+            (secrets.token_urlsafe(18), category_id),
+        )
+        return state_for(conn, user["id"])
+
+
+@app.delete("/api/categories/{category_id}/share")
+def unshare_category(category_id: int, user=Depends(current_user)):
+    with db.tx() as conn:
+        conn.execute(
+            "DELETE FROM share_links WHERE category_id IN (SELECT id FROM categories WHERE id = ? AND user_id = ?)",
+            (category_id, user["id"]),
+        )
+        return state_for(conn, user["id"])
 
 
 # --- Public share view -----------------------------------------------------------
@@ -380,16 +688,42 @@ def rotate_share():
 PUBLIC_FIELDS = ("id", "title", "description", "list", "rank", "links", "effective_price", "created_at", "category_id")
 
 
+def public(item: dict, **override) -> dict:
+    return {**{f: item[f] for f in PUBLIC_FIELDS}, **override}
+
+
 @app.get("/api/share/{token}")
 def share(token: str):
     with db.read() as conn:
-        if not secrets.compare_digest(token, db.get_setting(conn, "share_token")):
+        owner = conn.execute("SELECT id, split FROM users WHERE share_token = ?", (token,)).fetchone()
+        if owner:
+            return {
+                "split": bool(owner["split"]),
+                "scope": None,
+                "categories": categories(conn, owner["id"]),
+                "lists": {k: [public(i) for i in v] for k, v in active_lists(conn, owner["id"]).items()},
+            }
+
+        row = conn.execute(
+            "SELECT c.id, c.name, c.color, c.user_id, u.split FROM share_links s "
+            "JOIN categories c ON c.id = s.category_id JOIN users u ON u.id = c.user_id "
+            "WHERE s.token = ?",
+            (token,),
+        ).fetchone()
+        if not row:
             raise HTTPException(404, "This share link doesn't exist")
-        lists = active_lists(conn)
+        cat = {"id": row["id"], "name": row["name"], "color": row["color"]}
+        lists = active_lists(conn, row["user_id"])
+        # Only this category's items leave the server, ranked 0..n within each list, so
+        # neither other items nor the gaps they'd leave in the overall ranks can be seen.
         return {
-            "split": db.get_setting(conn, "split") == "1",
-            "categories": categories(conn),
-            "lists": {k: [{f: i[f] for f in PUBLIC_FIELDS} for i in v] for k, v in lists.items()},
+            "split": bool(row["split"]),
+            "scope": cat,
+            "categories": [cat],
+            "lists": {
+                k: [public(i, rank=r) for r, i in enumerate(x for x in v if x["category_id"] == cat["id"])]
+                for k, v in lists.items()
+            },
         }
 
 

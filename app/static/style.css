@@ -595,3 +595,66 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 .cat-field select { max-width: 180px; }
 .toolbar { flex-wrap: nowrap; }
 @media (max-width: 640px) { .toolbar { flex-wrap: wrap; justify-content: flex-start; margin-left: 0; } }
+
+/* --- category share links ----------------------------------------------------------- */
+.share-sub { margin-top: 26px; }
+.cat-share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.cat-share-list li { background: var(--ink-2); box-shadow: var(--ring); padding: 10px 12px; margin: 4px; display: grid; gap: 10px; }
+.cat-share-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cat-share-head .spacer { flex: 1; }
+.cat-share-list .share-url input { font-size: 16px; padding: 4px 8px; }
+.scope-banner { display: flex; align-items: center; gap: 10px; margin: 0 4px 14px; }
+.scope-banner .cat-tag { font-size: 13px; padding: 4px 8px; }
+
+/* --- accounts: home, sign-up, phone input, info tooltip ------------------------ */
+
+.home-hero { text-align: center; margin: 4vh 0 22px; }
+.home-hero .penny { margin: 0 auto 10px; display: block; }
+.home-hero h1 { font-size: 26px; }
+.home .panel .btn { margin-top: 4px; }
+.home .panel .muted { margin-bottom: 0; }
+
+.signup { text-align: left; max-width: 460px; }
+.signup h2, .signup > p, .signup > .btn { text-align: center; }
+.signup > .btn { display: flex; justify-content: center; width: 100%; margin-top: 6px; }
+.hint { color: var(--muted); font-size: 17px; margin: 6px 0 0; line-height: 1.1; }
+
+.phone-input { display: grid; grid-template-columns: auto 4.2em 1fr; gap: 6px; align-items: center; }
+.phone-input .plus { font-size: 24px; color: var(--muted); }
+
+.check-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
+label.check { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: var(--text); cursor: pointer; }
+label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-shadow: none; padding: 0; margin: 0; }
+
+.info { position: relative; display: inline-block; }
+.info-btn {
+  width: 22px; height: 22px; padding: 0;
+  display: grid; place-items: center;
+  font: 14px/1 var(--font-display);
+  color: var(--ink); background: var(--sky);
+  border: 0; cursor: help;
+  box-shadow: 0 0 0 2px var(--ink), 0 0 0 3px var(--sky);
+}
+.info-tip {
+  position: absolute; z-index: 40;
+  bottom: calc(100% + 12px); left: 50%;
+  width: min(300px, 80vw);
+  transform: translate(-50%, 4px);
+  padding: 10px 12px;
+  background: var(--panel-2, var(--panel)); color: var(--text);
+  font-size: 18px; line-height: 1.15; text-align: left;
+  box-shadow: var(--ring-drop);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity .12s, transform .15s var(--snap), visibility .12s;
+}
+.info:hover .info-tip, .info:focus-within .info-tip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+@media (max-width: 600px) { .info-tip { left: auto; right: -10px; transform: none; } .info:hover .info-tip, .info:focus-within .info-tip { transform: none; } }
+
+/* --- account settings: password change, deletion -------------------------------- */
+
+.account-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.account-actions .spacer { flex: 1; }
+.btn.ghost.danger { color: var(--pink); }
+.btn.ghost.danger:hover { color: var(--text); background: var(--pink-deep); }
+.danger-text { color: var(--pink); }
+.delete-list { margin: 0 0 10px; padding-left: 22px; }

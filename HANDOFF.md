@@ -32,6 +32,7 @@ been run against a real tunnel.
 | `app/static/index.html` | Owner page shell. |
 | `app/static/app.js` | Logged-out home (log in, sign up, find a list), then the owner app: boot and routing, modals, comparison engines, item form, list, stats, history, settings. Sections are marked with `// ===` banners. |
 | `app/static/share.html`, `share.js` | Public share page (full list or one category). |
+| `app/static/demo.html`, `demo.js` | The demo linked from the home page: an example list with an 8-step guide (ranking, budget, stats, sharing, RSVPs, history). Browser only, no API calls, nothing saved. |
 | `app/static/common.js` | Shared by both pages: API helper, toasts, mascot, item rendering, the path (`pathHtml`, `drawPaths`), detail view (`openDetail`), budget and category filters, age badges, category scoping. |
 | `app/static/style.css` | The whole theme. Newer sections are appended at the end, each under a `/* --- name --- */` banner. |
 | `compose.yml`, `Dockerfile`, `.env.example` | Container setup. |

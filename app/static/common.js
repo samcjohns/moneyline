@@ -77,11 +77,13 @@ const PENNY = [
   "..kkggggkk..",
   "....kkkk....",
 ];
+// The same coin with her eyes shut.
+const PENNY_BLINK = PENNY.map((row, y) => ({ 4: "kgyyyyyyyygk", 5: "kgyeeyyeeygk" })[y] ?? row);
 const PENNY_COLORS = { k: "#3a2200", g: "#e09b00", y: "#ffc93c", w: "#fff3b0", e: "#1a1030", p: "#ff6fa8", m: "#7a1f48" };
 
-export function penny(cls = "") {
+export function penny(cls = "", { blink = false } = {}) {
   let rects = "";
-  PENNY.forEach((row, y) =>
+  (blink ? PENNY_BLINK : PENNY).forEach((row, y) =>
     [...row].forEach((c, x) => {
       if (c !== ".") rects += `<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="${PENNY_COLORS[c]}"/>`;
     }),

@@ -180,6 +180,11 @@ function renderHome(mode = "home") {
           <p class="muted">Only public lists can be found.</p>
         </form>
       </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Demo</h2></div>
+        <p>Try it on a short example list. No account needed, and nothing is saved.</p>
+        <a class="btn" href="/demo.html">Try the demo</a>
+      </div>
     </div>`;
   $("#to-signup").addEventListener("click", (e) => { e.preventDefault(); renderHome("signup"); });
   $("#login").addEventListener("submit", (e) => {

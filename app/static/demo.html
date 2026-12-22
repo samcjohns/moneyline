@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="darkreader-lock"><!-- already a dark theme: ask Dark Reader not to recolor it -->
+  <title>Demo · Moneyline</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Silkscreen&family=VT323&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    /* Penny says each step in a pixel speech bubble whose tail starts at her mouth. */
+    .guide { display: flex; align-items: flex-start; gap: 32px; margin: 0 8px 26px; }
+    .guide .penny { display: block; width: 96px; height: 96px; animation: none; }
+    .talk { flex: 1; min-width: 0; }
+    .bubble {
+      --paper: #fff8e0;
+      position: relative;
+      min-height: 96px;
+      padding: 14px 16px;
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: -4px 0 var(--paper), 4px 0 var(--paper), 0 -4px var(--paper), 0 4px var(--paper); /* notched corners */
+      filter: drop-shadow(3px 0 0 #3a2200) drop-shadow(-3px 0 0 #3a2200) drop-shadow(0 3px 0 #3a2200) drop-shadow(0 -3px 0 #3a2200);
+    }
+    .bubble::before {
+      content: "";
+      position: absolute;
+      left: -68px; top: 40px;
+      width: 68px; height: 32px;
+      background: var(--paper);
+      clip-path: polygon(100% 0, 64px 0, 64px 8px, 44px 8px, 44px 16px, 22px 16px, 22px 20px, 0 20px, 0 26px, 44px 26px, 44px 32px, 100% 32px);
+    }
+    .bubble-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .bubble h2 { overflow-wrap: anywhere; }
+    .bubble p { margin: 8px 0 0; }
+    .bubble .step { color: #6b5a3a; white-space: nowrap; }
+    @media (max-width: 640px) {
+      .guide { flex-direction: column; gap: 20px; }
+      .talk { width: 100%; }
+      .bubble::before {
+        left: 38px; top: -52px;
+        width: 32px; height: 52px;
+        clip-path: polygon(0 100%, 0 36px, 4px 36px, 4px 18px, 6px 18px, 6px 0, 12px 0, 12px 18px, 18px 18px, 18px 36px, 32px 36px, 32px 100%);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="wordmark">MONEYLINE</span>
+      </a>
+    </header>
+    <main>
+      <section class="guide">
+        <div id="mascot"></div>
+        <div class="talk">
+          <div class="bubble" id="say" aria-live="polite"></div>
+          <div class="modal-foot" id="buttons"></div>
+        </div>
+      </section>
+      <section class="panel" id="stage"></section>
+    </main>
+  </div>
+  <script type="module" src="demo.js"></script>
+</body>
+</html>

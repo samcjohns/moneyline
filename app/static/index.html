@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moneyline · ranked wishlist</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Silkscreen&family=VT323&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="brand" href="#list">
+        <span id="mascot"></span>
+        <span>
+          <div class="wordmark">MONEYLINE</div>
+          <div class="tagline">want it? prove it.</div>
+        </span>
+      </a>
+      <nav class="tabs hidden" role="tablist">
+        <button class="tab" role="tab" data-tab="list">List</button>
+        <button class="tab" role="tab" data-tab="stats">Stats</button>
+        <button class="tab" role="tab" data-tab="history">History</button>
+        <button class="tab" role="tab" data-tab="settings">Settings</button>
+      </nav>
+    </header>
+    <main id="view"></main>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

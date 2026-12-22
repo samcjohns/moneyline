@@ -1,0 +1,28 @@
+# Local:      docker compose up --build        -> http://localhost:8080
+# Production: docker compose --profile tunnel up -d --build
+#             (set TUNNEL_TOKEN in .env; drop the "ports" mapping so nothing is exposed on the host)
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - moneyline-data:/data      # SQLite lives here and survives restarts/rebuilds
+    ports:
+      - "127.0.0.1:8080:8000"     # localhost only
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
+    depends_on:
+      - app
+    # In the Cloudflare dashboard, point the tunnel's public hostname at http://app:8000
+
+volumes:
+  moneyline-data:

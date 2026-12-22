@@ -1,0 +1,791 @@
+// Moneyline owner app: list, binary-search insertion, stats, history, settings.
+
+import {
+  $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine,
+} from "./common.js";
+
+const view = $("#view");
+let me = null;      // { owner, auth_required }
+let S = null;       // /api/state
+let history = null; // /api/history, loaded lazily
+let tab = "list";
+
+const LIST_NAMES = { all: "Wishlist", need: "Needs", want: "Wants" };
+const activeListNames = () => (S.split ? ["need", "want"] : ["all"]);
+
+// =====================================================================================
+// Boot & routing
+// =====================================================================================
+
+$("#mascot").innerHTML = penny();
+
+async function boot() {
+  me = await api("/api/me");
+  if (!me.owner) return renderLogin();
+  $(".tabs").classList.remove("hidden");
+  await refresh();
+  route();
+}
+
+window.addEventListener("hashchange", route);
+$$(".tab").forEach((b) => b.addEventListener("click", () => (location.hash = b.dataset.tab)));
+
+function route() {
+  if (!S) return;
+  const t = location.hash.slice(1);
+  tab = ["list", "stats", "history", "settings"].includes(t) ? t : "list";
+  $$(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  render();
+}
+
+async function refresh() {
+  S = await api("/api/state");
+}
+
+async function render() {
+  view.onclick = null;
+  if (tab === "list") renderList();
+  else if (tab === "stats") renderStats();
+  else if (tab === "history") {
+    history = await api("/api/history");
+    renderHistory();
+  } else renderSettings();
+}
+
+/** Run an API mutation, report errors, then refresh state and re-render. */
+async function act(fn, okMsg) {
+  try {
+    const r = await fn();
+    if (r && r.lists) S = r;
+    else await refresh();
+    if (okMsg) toast(okMsg);
+    render();
+    return true;
+  } catch (e) {
+    if (e.status === 401) return location.reload();
+    toast(e.message, true);
+    return false;
+  }
+}
+
+function flipMascot() {
+  const p = $("#mascot .penny");
+  p.classList.remove("spin");
+  void p.offsetWidth;
+  p.classList.add("spin");
+}
+
+// =====================================================================================
+// Login
+// =====================================================================================
+
+function renderLogin() {
+  view.innerHTML = `
+    <form class="panel login" id="login">
+      ${penny("big")}
+      <h2>Owner login</h2>
+      <p class="muted">This is the owner view. Got a share link? Use that instead.</p>
+      <div class="field"><input type="password" name="password" placeholder="password" autofocus required></div>
+      <button class="btn gold" type="submit">Let me in</button>
+    </form>`;
+  $("#login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/login", { method: "POST", body: { password: e.target.password.value } });
+      location.reload();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+}
+
+// =====================================================================================
+// Modals
+// =====================================================================================
+
+function openModal(html, { wide = false, onClose } = {}) {
+  const back = document.createElement("div");
+  back.className = "modal-back";
+  back.innerHTML = `<div class="modal ${wide ? "wide" : ""}" role="dialog" aria-modal="true">${html}</div>`;
+  document.body.append(back);
+  const prevFocus = document.activeElement;
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  function close() {
+    document.removeEventListener("keydown", onKey);
+    back.remove();
+    prevFocus?.focus?.();
+    onClose?.();
+  }
+  document.addEventListener("keydown", onKey);
+  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+  const first = back.querySelector("[autofocus], input, textarea, select, button");
+  first?.focus();
+  return { el: back.firstElementChild, close };
+}
+
+// =====================================================================================
+// Comparison engines
+// =====================================================================================
+
+/** Binary search for where `candidate` goes in `ranked` (best first). */
+class InsertSearch {
+  constructor(ranked, candidate) {
+    this.ranked = ranked;
+    this.candidate = candidate;
+    this.lo = 0;
+    this.hi = ranked.length;
+    this.stack = [];
+  }
+  get done() { return this.lo >= this.hi; }
+  get result() { return this.lo; }
+  get asked() { return this.stack.length; }
+  get remaining() { return this.done ? 0 : Math.ceil(Math.log2(this.hi - this.lo + 1)); }
+  get mid() { return (this.lo + this.hi) >> 1; }
+  current() { return { left: this.candidate, right: this.ranked[this.mid] }; }
+  answer(wantLeftMore) {
+    this.stack.push([this.lo, this.hi]);
+    if (wantLeftMore) this.hi = this.mid;
+    else this.lo = this.mid + 1;
+  }
+  undo() { [this.lo, this.hi] = this.stack.pop(); }
+}
+
+/** Guided merge of two ranked lists: compare heads, take the winner. */
+class MergeSearch {
+  constructor(a, b) {
+    this.a = a; this.b = b; this.i = 0; this.j = 0; this.out = []; this.stack = [];
+  }
+  get done() { return this.i >= this.a.length || this.j >= this.b.length; }
+  get result() { return [...this.out, ...this.a.slice(this.i), ...this.b.slice(this.j)]; }
+  get asked() { return this.stack.length; }
+  get remaining() { return this.done ? 0 : this.a.length - this.i + this.b.length - this.j - 1; }
+  current() { return { left: this.a[this.i], right: this.b[this.j] }; }
+  answer(leftWins) {
+    this.stack.push([this.i, this.j]);
+    this.out.push(leftWins ? this.a[this.i++] : this.b[this.j++]);
+  }
+  undo() { [this.i, this.j] = this.stack.pop(); this.out.pop(); }
+}
+
+function vsCard(item, tag, isNew) {
+  return `
+    <div class="vs-card ${isNew ? "new" : ""}">
+      <div class="tag">${esc(tag)}</div>
+      <div class="item-title">${esc(item.title)}</div>
+      <div class="item-meta">${priceHtml(item)}</div>
+      ${item.description ? `<div class="item-desc clamp">${esc(firstLine(item.description))}</div>` : ""}
+    </div>`;
+}
+
+/**
+ * Drive a comparison engine through the comparison screen.
+ * Resolves with engine.result, or null if the user cancels.
+ */
+function runCompare(engine, opts) {
+  if (engine.done) return Promise.resolve(engine.result);
+  return new Promise((resolve) => {
+    let finished = false;
+    const m = openModal(`<div id="cmp"></div>`, {
+      wide: true,
+      onClose: () => { document.removeEventListener("keydown", onKey, true); if (!finished) resolve(null); },
+    });
+    const box = $("#cmp", m.el);
+
+    function draw() {
+      const { left, right } = engine.current();
+      const total = engine.asked + engine.remaining;
+      box.innerHTML = `
+        <div class="panel-head"><h2>${esc(opts.heading)}</h2><span class="spacer"></span>
+          <button class="btn ghost small" data-k="cancel">Cancel <kbd>esc</kbd></button></div>
+        <div class="question">${opts.question(left, right)}</div>
+        <div class="versus">
+          ${vsCard(left, opts.leftTag, opts.leftIsNew)}
+          <div class="vs">VS</div>
+          ${vsCard(right, opts.rightTag(engine), false)}
+        </div>
+        <div class="answer-row">
+          <button class="btn huge gold" data-k="left">${opts.leftLabel} <kbd>←</kbd> <kbd>1</kbd></button>
+          <button class="btn huge" data-k="right">${opts.rightLabel} <kbd>→</kbd> <kbd>2</kbd></button>
+        </div>
+        <div class="progress">
+          ${engine.remaining === 1 ? "Last question (probably)" : `About ${engine.remaining} more questions`}
+          <div class="pips">${Array.from({ length: total }, (_, k) => `<span class="pip ${k < engine.asked ? "done" : ""}"></span>`).join("")}</div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn small" data-k="undo" ${engine.asked ? "" : "disabled"}>Undo <kbd>u</kbd></button>
+        </div>`;
+    }
+
+    function step(k) {
+      if (k === "cancel") return m.close();
+      if (k === "undo") { if (engine.asked) engine.undo(); return draw(); }
+      engine.answer(k === "left");
+      if (engine.done) {
+        finished = true;
+        m.close();
+        resolve(engine.result);
+      } else draw();
+    }
+
+    function onKey(e) {
+      if (e.target.closest?.("input, textarea")) return;
+      const map = { ArrowLeft: "left", 1: "left", ArrowRight: "right", 2: "right", u: "undo", Backspace: "undo" };
+      if (map[e.key]) { e.preventDefault(); e.stopPropagation(); step(map[e.key]); }
+    }
+    document.addEventListener("keydown", onKey, true);
+    box.addEventListener("click", (e) => { const b = e.target.closest("[data-k]"); if (b) step(b.dataset.k); });
+    draw();
+  });
+}
+
+/** Find where `candidate` belongs in list `listName` (excluding itself). Null if cancelled. */
+function findPosition(candidate, listName, heading) {
+  const ranked = S.lists[listName].filter((i) => i.id !== candidate.id);
+  const engine = new InsertSearch(ranked, candidate);
+  return runCompare(engine, {
+    heading,
+    question: (l, r) => `Do you want <em>${esc(l.title)}</em> more or less than <strong>${esc(r.title)}</strong>?`,
+    leftTag: "the new hotness",
+    leftIsNew: true,
+    rightTag: (e) => `currently #${e.mid + 1}${S.split ? " in " + LIST_NAMES[listName].toLowerCase() : ""}`,
+    leftLabel: "More",
+    rightLabel: "Less",
+  });
+}
+
+// =====================================================================================
+// Item form
+// =====================================================================================
+
+function linkRow(l = {}) {
+  return `
+    <div class="link-row">
+      <input name="url" placeholder="https://…" value="${esc(l.url || "")}">
+      <input name="label" placeholder="label (Amazon, REI…)" value="${esc(l.label || "")}">
+      <input name="lprice" type="number" min="0" step="0.01" placeholder="price" value="${l.price ?? ""}">
+      <button type="button" class="btn ghost small" data-rm title="Remove link">✕</button>
+    </div>`;
+}
+
+function openItemForm(item = null) {
+  const isNew = !item;
+  const defaultList = S.split ? "want" : "all";
+  const m = openModal(`
+    <form id="item-form">
+      <div class="panel-head"><h2>${isNew ? "New thing" : "Edit thing"}</h2></div>
+      <div class="field"><label>Title</label><input name="title" required maxlength="200" autofocus value="${esc(item?.title || "")}"></div>
+      <div class="field"><label>Description</label><textarea name="description" maxlength="5000" placeholder="size, color, why you want it…">${esc(item?.description || "")}</textarea></div>
+      <div class="row">
+        <div class="field"><label>Price <span class="muted">(blank = cheapest link)</span></label>
+          <input name="price" type="number" min="0" step="0.01" value="${item?.price ?? ""}"></div>
+        ${S.split && isNew ? `
+        <div class="field shrink"><label>Which list?</label>
+          <div class="seg">
+            <label><input type="radio" name="list" value="need"><span class="need">Need</span></label>
+            <label><input type="radio" name="list" value="want" checked><span class="want">Want</span></label>
+          </div></div>` : ""}
+      </div>
+      <div class="field"><label>Links</label><div id="links">${(item?.links || []).map(linkRow).join("")}</div>
+        <button type="button" class="btn small" id="add-link">+ link</button></div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close>Cancel</button>
+        <button type="submit" class="btn gold">${isNew ? "Rank it →" : "Save"}</button>
+      </div>
+    </form>`);
+  const form = $("#item-form", m.el);
+  $("#add-link", form).addEventListener("click", () => {
+    $("#links", form).insertAdjacentHTML("beforeend", linkRow());
+    $$("#links .link-row", form).at(-1).querySelector("input").focus();
+  });
+  form.addEventListener("click", (e) => {
+    if (e.target.closest("[data-rm]")) e.target.closest(".link-row").remove();
+    if (e.target.closest("[data-close]")) m.close();
+  });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const num = (v) => (v === "" ? null : Number(v));
+    const links = $$(".link-row", form)
+      .map((r) => ({ url: r.querySelector("[name=url]").value.trim(), label: r.querySelector("[name=label]").value.trim(), price: num(r.querySelector("[name=lprice]").value) }))
+      .filter((l) => l.url);
+    const fields = { title: form.title.value.trim(), description: form.description.value.trim(), price: num(form.price.value), links };
+    if (!isNew) {
+      if (await act(() => api(`/api/items/${item.id}`, { method: "PUT", body: fields }), "Saved")) m.close();
+      return;
+    }
+    const list = S.split ? form.querySelector("[name=list]:checked").value : "all";
+    const linkPrices = links.map((l) => l.price).filter((p) => p != null);
+    const candidate = { ...fields, id: null, best_link_price: linkPrices.length ? Math.min(...linkPrices) : null };
+    candidate.effective_price = fields.price ?? candidate.best_link_price;
+    m.close();
+    const position = await findPosition(candidate, list, "Where does it rank?");
+    if (position == null) return toast("Cancelled. Nothing added.");
+    const ok = await act(() => api("/api/items", { method: "POST", body: { ...fields, list, position } }), `Added at #${position + 1}`);
+    if (ok) flipMascot();
+  });
+}
+
+// =====================================================================================
+// List view
+// =====================================================================================
+
+/** Which items fit the budget when buying strictly in rank order (needs before wants). */
+function budgetCut() {
+  const cut = {}; // list -> index of first item that doesn't fit
+  if (S.budget == null) return cut;
+  let left = S.budget;
+  let stopped = false;
+  for (const name of activeListNames()) {
+    const items = S.lists[name];
+    cut[name] = items.length;
+    if (stopped) { cut[name] = 0; continue; }
+    for (let k = 0; k < items.length; k++) {
+      const p = items[k].effective_price;
+      if (p == null) continue;
+      if (p > left) { cut[name] = k; stopped = true; break; }
+      left -= p;
+    }
+  }
+  return cut;
+}
+
+function itemLi(item, listName) {
+  const other = listName === "need" ? "want" : "need";
+  const days = daysSince(item.created_at);
+  return `
+    <li class="item" data-id="${item.id}" data-list="${listName}">
+      ${rankBadge(item.rank)}
+      <div>
+        <div class="item-title">${esc(item.title)}</div>
+        ${item.description ? `<div class="item-desc clamp">${esc(item.description)}</div>` : ""}
+        <div class="item-meta">${priceHtml(item)} ${linksHtml(item)}
+          <span class="muted" title="added ${esc(item.created_at)} UTC">· ${days === 0 ? "new today" : days + "d on list"}</span></div>
+      </div>
+      <div class="item-actions menu">
+        <button class="btn small" data-menu aria-haspopup="true">⋯</button>
+        <div class="menu-pop hidden">
+          <button data-a="edit">✎ Edit</button>
+          <button data-a="rerank">↕ Re-rank</button>
+          ${S.split ? `<button data-a="move">⇄ Move to ${LIST_NAMES[other].toLowerCase()}</button>` : ""}
+          <button data-a="purchased">✓ Got it!</button>
+          <button data-a="removed" class="danger">✕ Remove</button>
+        </div>
+      </div>
+    </li>`;
+}
+
+function renderList() {
+  const cut = budgetCut();
+  const total = activeListNames().reduce((n, k) => n + S.lists[k].length, 0);
+  const column = (name) => {
+    const items = S.lists[name];
+    let lis = items.map((it, k) => {
+      const line = S.budget != null && k === cut[name] ? `<li class="budget-line">budget runs out · ${money(S.budget, true)}</li>` : "";
+      return line + itemLi(it, name).replace('class="item"', `class="item${S.budget != null && k >= cut[name] ? " over-budget" : ""}"`);
+    }).join("");
+    if (!items.length) lis = `<li class="empty muted">Nothing here yet.</li>`;
+    return `
+      <section>
+        ${S.split ? `<div class="list-title"><h2>${LIST_NAMES[name]}</h2><span class="pill ${name}">${items.length}</span></div>` : ""}
+        <ol class="items">${lis}</ol>
+      </section>`;
+  };
+  view.innerHTML = `
+    <div class="panel">
+      <div class="panel-head">
+        <h2>${S.split ? "Needs & wants" : "Your wishlist"}</h2>
+        <span class="muted">${total} ranked</span>
+        <span class="spacer"></span>
+        <button class="btn gold" id="add">+ Add a thing</button>
+      </div>
+      ${total === 0 ? `
+        <div class="empty">${penny("big")}
+          <p>An empty list! Add the first thing you want.<br>After that, every new thing has to fight for its spot.</p></div>`
+        : `<div class="columns ${S.split ? "split" : ""}">${activeListNames().map(column).join("")}</div>`}
+    </div>`;
+  $("#add").addEventListener("click", () => openItemForm());
+  view.onclick = onListClick;
+}
+
+function findItem(id) {
+  for (const k of activeListNames()) {
+    const it = S.lists[k].find((i) => i.id === id);
+    if (it) return it;
+  }
+}
+
+async function onListClick(e) {
+  const menuBtn = e.target.closest("[data-menu]");
+  $$(".menu-pop").forEach((p) => { if (!menuBtn || p !== menuBtn.nextElementSibling) p.classList.add("hidden"); });
+  if (menuBtn) return menuBtn.nextElementSibling.classList.toggle("hidden");
+  const a = e.target.closest("[data-a]");
+  if (!a) return;
+  const li = a.closest(".item");
+  const item = findItem(Number(li.dataset.id));
+  const listName = li.dataset.list;
+  switch (a.dataset.a) {
+    case "edit": return openItemForm(item);
+    case "rerank": {
+      const pos = await findPosition(item, listName, `Re-rank: ${item.title}`);
+      if (pos == null) return toast("Cancelled. Rank unchanged.");
+      return act(() => api(`/api/items/${item.id}/place`, { method: "POST", body: { list: listName, position: pos } }), `Now #${pos + 1}`);
+    }
+    case "move": {
+      const dest = listName === "need" ? "want" : "need";
+      const pos = await findPosition(item, dest, `Move to ${LIST_NAMES[dest].toLowerCase()}`);
+      if (pos == null) return toast("Cancelled. Not moved.");
+      return act(() => api(`/api/items/${item.id}/place`, { method: "POST", body: { list: dest, position: pos } }), `Moved to ${LIST_NAMES[dest].toLowerCase()} #${pos + 1}`);
+    }
+    case "purchased":
+    case "removed": {
+      const ok = await act(() => api(`/api/items/${item.id}/status`, { method: "POST", body: { status: a.dataset.a } }),
+        a.dataset.a === "purchased" ? `Treat yourself! ${item.title} → history` : `Removed ${item.title}`);
+      if (ok && a.dataset.a === "purchased") flipMascot();
+    }
+  }
+}
+
+// =====================================================================================
+// Stats
+// =====================================================================================
+
+/** Rank → value score (top item = 100). */
+function score(rank, n) {
+  return S.curve === "exponential" ? 100 * Math.pow(0.8, rank) : (100 * (n - rank)) / n;
+}
+
+function sumPrices(items) {
+  return items.reduce((s, i) => s + (i.effective_price ?? 0), 0);
+}
+
+/** 0/1 knapsack over priced items: maximize total score within the budget. */
+function bestSet(items, budget) {
+  const priced = items.filter((i) => i.effective_price != null && i.effective_price <= budget);
+  const unit = Math.max(1, Math.ceil(budget / 4000)); // dollars per DP step, keeps the table small
+  const cap = Math.floor(budget / unit);
+  const w = priced.map((i) => Math.ceil(i.effective_price / unit));
+  const best = new Float64Array(cap + 1);
+  const keep = priced.map(() => new Uint8Array(cap + 1));
+  priced.forEach((it, k) => {
+    for (let c = cap; c >= w[k]; c--) {
+      const v = best[c - w[k]] + it._score;
+      if (v > best[c]) { best[c] = v; keep[k][c] = 1; }
+    }
+  });
+  const chosen = [];
+  let c = cap;
+  for (let k = priced.length - 1; k >= 0; k--) if (keep[k][c]) { chosen.push(priced[k]); c -= w[k]; }
+  return chosen.reverse();
+}
+
+function cumulativeChart(series) {
+  // series: [{ name, color, items }]
+  const W = 640, H = 220, P = 34;
+  const maxN = Math.max(...series.map((s) => s.items.length), 1);
+  const totals = series.map((s) => { let t = 0; return s.items.map((i) => (t += i.effective_price ?? 0)); });
+  const maxY = Math.max(...totals.flat(), S.budget ?? 0, 1);
+  const x = (k) => P + (k / maxN) * (W - P - 10);
+  const y = (v) => H - P - (v / maxY) * (H - P - 12);
+  const lines = series.map((s, si) => {
+    let d = `M${x(0)},${y(0)}`;
+    totals[si].forEach((t, k) => { d += ` H${x(k + 1)} V${y(t)}`; }); // step up at each item
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="3" shape-rendering="crispEdges"/>`;
+  }).join("");
+  const budget = S.budget != null
+    ? `<line x1="${P}" x2="${W - 10}" y1="${y(S.budget)}" y2="${y(S.budget)}" stroke="#ffc93c" stroke-dasharray="6 5" stroke-width="2"/>
+       <text x="${W - 12}" y="${y(S.budget) - 6}" text-anchor="end" style="fill:#ffc93c">budget ${money(S.budget, true)}</text>` : "";
+  return `
+    <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative cost by rank">
+      <line x1="${P}" x2="${P}" y1="8" y2="${H - P}" stroke="#36307a" stroke-width="2"/>
+      <line x1="${P}" x2="${W - 10}" y1="${H - P}" y2="${H - P}" stroke="#36307a" stroke-width="2"/>
+      <text x="${P - 4}" y="16" text-anchor="end">${money(maxY, true)}</text>
+      <text x="${P - 4}" y="${H - P}" text-anchor="end">$0</text>
+      <text x="${(W + P) / 2}" y="${H - 8}" text-anchor="middle">rank →</text>
+      ${budget}${lines}
+      ${series.length > 1 ? series.map((s, k) => `<text x="${P + 10}" y="${24 + k * 18}" style="fill:${s.color}">■ ${esc(s.name)}</text>`).join("") : ""}
+    </svg>`;
+}
+
+function renderStats() {
+  const names = activeListNames();
+  const all = [];
+  names.forEach((name) => {
+    const n = S.lists[name].length;
+    S.lists[name].forEach((it) => all.push({ ...it, _score: score(it.rank, n) }));
+  });
+  const priced = all.filter((i) => i.effective_price != null);
+  const unpriced = all.length - priced.length;
+
+  const statTile = (k, v, s = "", cls = "") => `<div class="stat ${cls}"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+
+  // Running totals
+  const ordered = names.flatMap((n) => S.lists[n]);
+  const totalsTiles = names.map((name) => {
+    const items = S.lists[name];
+    const label = S.split ? LIST_NAMES[name] + ": " : "";
+    return [3, 5, 10].filter((k) => items.length > k).map((k) => statTile(`${label}top ${k}`, money(sumPrices(items.slice(0, k)), true), "", name)).join("")
+      + statTile(`${label}whole list`, money(sumPrices(items), true), `${items.length} items`, name);
+  }).join("");
+
+  // Budget
+  let budgetHtml = `<p class="muted">Set a budget to see how far down the list it gets you.</p>`;
+  if (S.budget != null && all.length) {
+    const cut = budgetCut();
+    const inOrder = names.flatMap((n) => S.lists[n].slice(0, cut[n]));
+    const spentInOrder = sumPrices(inOrder);
+    const set = bestSet(all, S.budget);
+    const setCost = sumPrices(set);
+    budgetHtml = `
+      <div class="stat-grid">
+        ${statTile("Buying in rank order", `${inOrder.length} items`, `${money(spentInOrder)} spent, ${money(S.budget - spentInOrder)} left${S.split ? " · needs first" : ""}`)}
+        ${statTile("Best set for the money", `${set.length} items`, `${money(setCost)} spent, ${money(S.budget - setCost)} left`)}
+      </div>
+      ${set.length ? `<p class="muted">Best set (most rank-value within budget, ${S.curve} curve):</p>
+        <p>${set.map((i) => `<span class="chip">#${i.rank + 1}${S.split ? " " + i.list : ""} ${esc(i.title)} · ${money(i.effective_price, true)}</span>`).join(" ")}</p>` : ""}`;
+  }
+
+  // Value per dollar
+  let vpdHtml = `<p class="muted">Add prices to at least two items to compare value per dollar.</p>`;
+  if (priced.length >= 2) {
+    const rows = priced.filter((i) => i.effective_price > 0).map((i) => ({ ...i, vpd: i._score / i.effective_price }));
+    const sorted = [...rows].sort((a, b) => a.vpd - b.vpd);
+    const median = sorted[Math.floor(sorted.length / 2)]?.vpd ?? 0;
+    rows.sort((a, b) => b.vpd - a.vpd);
+    const n = (i) => S.lists[i.list].length;
+    vpdHtml = `
+      <table>
+        <tr><th>Item</th><th class="num">Rank</th><th class="num">Price</th><th class="num">Value / $</th><th></th></tr>
+        ${rows.map((i) => {
+          const topHalf = i.rank < n(i) / 2;
+          const verdict = i.vpd >= median * 1.5 && topHalf ? "win" : i.vpd <= median * 0.5 && !topHalf ? "think" : "";
+          return `<tr class="${verdict}"><td>${esc(i.title)}</td><td class="num">#${i.rank + 1}${S.split ? ` <span class="pill ${i.list}">${i.list}</span>` : ""}</td>
+            <td class="num">${money(i.effective_price)}</td><td class="num">${(i.vpd * 100).toFixed(1)}</td>
+            <td>${verdict === "win" ? `<span class="pill need">easy win</span>` : verdict === "think" ? `<span class="pill" style="background:var(--orange)">think again</span>` : ""}</td></tr>`;
+        }).join("")}
+      </table>
+      <p class="muted">Value = rank turned into points (top item = 100), per $100 spent. Easy wins rank high but cost little; think-agains rank low and cost a lot.</p>`;
+  }
+
+  // Link savings & cooling off
+  const savings = all.reduce((s, i) => {
+    const ps = i.links.map((l) => l.price).filter((p) => p != null);
+    return s + (ps.length >= 2 ? Math.max(...ps) - Math.min(...ps) : 0);
+  }, 0);
+  const proven = all.filter((i) => i.rank < 5 && daysSince(i.created_at) >= 30);
+
+  const colors = { all: "#ffc93c", need: "#4dffb4", want: "#ff6fa8" };
+
+  view.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h2>Budget</h2><span class="spacer"></span>
+        <form id="budget-form" class="row" style="max-width:520px">
+          <div><label>I have</label><input name="budget" type="number" min="0" step="1" placeholder="$" value="${S.budget ?? ""}"></div>
+          <div><label>Rank value curve</label>
+            <select name="curve"><option value="linear" ${S.curve === "linear" ? "selected" : ""}>Linear</option>
+            <option value="exponential" ${S.curve === "exponential" ? "selected" : ""}>Top-heavy</option></select></div>
+          <button class="btn gold shrink" type="submit">Set</button>
+        </form>
+      </div>
+      ${budgetHtml}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Running totals</h2><span class="spacer"></span>
+        ${unpriced ? `<span class="muted">${unpriced} item${unpriced > 1 ? "s" : ""} without a price not counted</span>` : ""}</div>
+      <div class="stat-grid">${totalsTiles || statTile("whole list", "$0")}
+        ${savings > 0 ? statTile("Saved by cheapest links", money(savings), "vs. the priciest link") : ""}
+        ${statTile("Proven wants", proven.length, "top 5 for 30+ days")}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Cumulative cost</h2></div>
+      ${ordered.length ? cumulativeChart(names.map((n) => ({ name: LIST_NAMES[n], color: colors[n], items: S.lists[n] }))) : `<p class="muted">Nothing to chart yet.</p>`}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Value per dollar</h2></div>
+      ${vpdHtml}
+    </div>`;
+
+  $("#budget-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const b = e.target.budget.value;
+    act(() => api("/api/settings", { method: "PUT", body: { budget: b === "" ? null : Number(b), curve: e.target.curve.value } }), "Budget set");
+  });
+}
+
+// =====================================================================================
+// History
+// =====================================================================================
+
+function renderHistory() {
+  const bought = history.filter((i) => i.status === "purchased");
+  const spent = sumPrices(bought);
+  const byMonth = {};
+  bought.forEach((i) => {
+    const m = (i.closed_at || "").slice(0, 7);
+    byMonth[m] ??= { need: 0, want: 0, all: 0 };
+    byMonth[m][i.list] += i.effective_price ?? 0;
+  });
+  const months = Object.keys(byMonth).sort().reverse();
+
+  view.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h2>History</h2><span class="spacer"></span>
+        <span class="muted">${bought.length} bought · ${money(spent)} spent</span></div>
+      ${months.length ? `
+        <table><tr><th>Month</th>${S.split ? `<th class="num">Needs</th><th class="num">Wants</th>` : ""}<th class="num">Total</th></tr>
+        ${months.map((m) => { const r = byMonth[m]; return `<tr><td>${m}</td>${S.split ? `<td class="num">${money(r.need)}</td><td class="num">${money(r.want)}</td>` : ""}<td class="num">${money(r.need + r.want + r.all)}</td></tr>`; }).join("")}
+        </table><br>` : ""}
+      ${history.length ? `<ol class="items">${history.map((i) => `
+        <li class="item" data-id="${i.id}">
+          <span class="pill ${i.status}">${i.status === "purchased" ? "got it" : "removed"}</span>
+          <div><div class="item-title">${esc(i.title)}</div>
+            <div class="item-meta">${priceHtml(i)} ${linksHtml(i)} <span class="muted">· ${esc((i.closed_at || "").slice(0, 10))}</span></div></div>
+          <div class="item-actions">
+            <button class="btn small" data-h="restore">↺ Back on the list</button>
+            <button class="btn ghost small" data-h="delete">delete forever</button>
+          </div>
+        </li>`).join("")}</ol>`
+      : `<div class="empty">${penny("big")}<p>Nothing bought or removed yet.</p></div>`}
+    </div>`;
+
+  view.onclick = async (e) => {
+    const b = e.target.closest("[data-h]");
+    if (!b) return;
+    const item = history.find((i) => i.id === Number(b.closest(".item").dataset.id));
+    if (b.dataset.h === "delete") {
+      if (b.dataset.armed) return act(() => api(`/api/items/${item.id}`, { method: "DELETE" }), "Deleted");
+      b.dataset.armed = "1";
+      b.textContent = "click again to delete";
+      return;
+    }
+    let list = "all";
+    if (S.split) {
+      list = await pickList(item);
+      if (!list) return;
+    }
+    const pos = await findPosition({ ...item, id: null }, list, `Back on the list: ${item.title}`);
+    if (pos == null) return toast("Cancelled.");
+    act(() => api(`/api/items/${item.id}/place`, { method: "POST", body: { list, position: pos } }), `Back at #${pos + 1}`);
+  };
+}
+
+function pickList(item) {
+  return new Promise((resolve) => {
+    let chosen = null;
+    const m = openModal(`
+      <div class="panel-head"><h2>Need or want?</h2></div>
+      <p>${esc(item.title)}</p>
+      <div class="modal-foot">
+        <button class="btn mint" data-l="need">Need</button>
+        <button class="btn pink" data-l="want">Want</button>
+      </div>`, { onClose: () => resolve(chosen) });
+    m.el.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-l]");
+      if (b) { chosen = b.dataset.l; m.close(); }
+    });
+  });
+}
+
+// =====================================================================================
+// Settings
+// =====================================================================================
+
+function renderSettings() {
+  const url = `${location.origin}/s/${S.share_token}`;
+  const count = activeListNames().reduce((n, k) => n + S.lists[k].length, 0);
+  view.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h2>Share link</h2></div>
+      <p class="muted">Anyone with this link can see your ranked list, but can't change it.</p>
+      <div class="share-url">
+        <input readonly value="${esc(url)}" id="share-url">
+        <button class="btn gold shrink" id="copy">Copy</button>
+        <a class="btn shrink" href="${esc(url)}" target="_blank" rel="noopener">Open</a>
+      </div>
+      <br><button class="btn small" id="rotate">New link (old one stops working)</button>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Needs & wants</h2><span class="spacer"></span>
+        <span class="pill ${S.split ? "need" : ""}">${S.split ? "split" : "one list"}</span></div>
+      <p class="muted">${S.split
+        ? "Your list is split into needs and wants, each ranked on its own. Merging them puts everything back in one ranking."
+        : "Split your list into needs (real gaps) and wants (everything else). Each keeps its order and you're never asked to weigh one against the other."}</p>
+      <button class="btn ${S.split ? "" : "mint"}" id="split">${S.split ? "Merge into one list" : "Split into needs & wants"}</button>
+    </div>
+    ${me.auth_required ? `<div class="panel"><div class="panel-head"><h2>Session</h2></div><button class="btn" id="logout">Log out</button></div>` : `
+    <div class="panel"><div class="panel-head"><h2>Session</h2></div>
+      <p class="muted">No OWNER_PASSWORD is set, so this owner view is open to anyone who can reach it. Fine on localhost; set one before exposing it.</p></div>`}`;
+
+  $("#copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(url); toast("Copied!"); }
+    catch { $("#share-url").select(); toast("Press Ctrl+C to copy"); }
+  });
+  $("#rotate").addEventListener("click", (e) => {
+    if (!e.target.dataset.armed) { e.target.dataset.armed = "1"; e.target.textContent = "Sure? Click again"; return; }
+    act(() => api("/api/share/rotate", { method: "POST" }), "New share link made");
+  });
+  $("#split").addEventListener("click", () => (S.split ? mergeLists() : splitList(count)));
+  $("#logout")?.addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); location.reload(); });
+}
+
+function splitList(count) {
+  if (!count) return act(() => api("/api/split", { method: "POST", body: { enabled: true, tags: {} } }), "Split on");
+  const m = openModal(`
+    <form id="tag-form">
+      <div class="panel-head"><h2>Tag each item</h2></div>
+      <p class="muted">Each list keeps the order these items have now. No new questions.</p>
+      <ol class="items">${S.lists.all.map((i) => `
+        <li class="item" style="grid-template-columns:auto 1fr auto">${rankBadge(i.rank)}
+          <div class="item-title">${esc(i.title)}</div>
+          <div class="seg">
+            <label><input type="radio" name="t${i.id}" value="need"><span class="need">Need</span></label>
+            <label><input type="radio" name="t${i.id}" value="want" checked><span class="want">Want</span></label>
+          </div></li>`).join("")}</ol>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn mint" type="submit">Split it</button></div>
+    </form>`, { wide: true });
+  const form = $("#tag-form", m.el);
+  form.querySelector("[data-close]").addEventListener("click", () => m.close());
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tags = Object.fromEntries(S.lists.all.map((i) => [i.id, form.querySelector(`[name=t${i.id}]:checked`).value]));
+    if (await act(() => api("/api/split", { method: "POST", body: { enabled: true, tags } }), "Split into needs & wants")) m.close();
+  });
+}
+
+function mergeLists() {
+  const needs = S.lists.need, wants = S.lists.want;
+  const maxQ = needs.length && wants.length ? needs.length + wants.length - 1 : 0;
+  const send = (order) => act(() => api("/api/split", { method: "POST", body: { enabled: false, order } }), "Merged into one list");
+  if (!maxQ) return send([...needs, ...wants].map((i) => i.id));
+  const m = openModal(`
+    <div class="panel-head"><h2>Merge needs & wants</h2></div>
+    <p>Two rankings have to become one. How?</p>
+    <div class="modal-foot" style="justify-content:flex-start">
+      <button class="btn gold" data-m="guided">Guided merge · up to ${maxQ} questions</button>
+      <button class="btn" data-m="interleave">Interleave (need, want, need…) and fix by hand</button>
+    </div>`);
+  m.el.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-m]");
+    if (!b) return;
+    m.close();
+    if (b.dataset.m === "interleave") {
+      const order = [];
+      for (let k = 0; k < Math.max(needs.length, wants.length); k++) {
+        if (needs[k]) order.push(needs[k].id);
+        if (wants[k]) order.push(wants[k].id);
+      }
+      return send(order);
+    }
+    const result = await runCompare(new MergeSearch(needs, wants), {
+      heading: "Merging",
+      question: () => "Which do you want more?",
+      leftTag: "need",
+      leftIsNew: false,
+      rightTag: () => "want",
+      leftLabel: "This need",
+      rightLabel: "This want",
+    });
+    if (result == null) return toast("Cancelled. Still split.");
+    send(result.map((i) => i.id));
+  });
+}
+
+boot().catch((e) => { view.innerHTML = `<div class="panel">Couldn't load: ${esc(e.message)}</div>`; });

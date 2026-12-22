@@ -1,7 +1,9 @@
 // Moneyline owner app: list, binary-search insertion, stats, history, settings.
 
 import {
-  $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine,
+  $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine, ageBadge,
+  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
+  CATEGORY_COLORS, categoryOf, categoryTag, filterByCategory, categoryFilter,
 } from "./common.js";
 
 const view = $("#view");
@@ -45,7 +47,10 @@ async function refresh() {
 async function render() {
   view.onclick = null;
   if (tab === "list") renderList();
-  else if (tab === "stats") renderStats();
+  else if (tab === "stats") {
+    history = await api("/api/history");
+    renderStats();
+  }
   else if (tab === "history") {
     history = await api("/api/history");
     renderHistory();
@@ -278,6 +283,13 @@ function openItemForm(item = null) {
       <div class="row">
         <div class="field"><label>Price <span class="muted">(blank = cheapest link)</span></label>
           <input name="price" type="number" min="0" step="0.01" value="${item?.price ?? ""}"></div>
+        <div class="field"><label>Category</label>
+          <select name="category">
+            <option value="">None</option>
+            ${S.categories.map((c) => `<option value="${c.id}" ${c.id === (isNew ? (typeof listCategory === "number" ? listCategory : null) : item.category_id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            <option value="new">＋ New category…</option>
+          </select>
+          <input name="newcat" class="hidden" maxlength="40" placeholder="New category name" style="margin-top:8px"></div>
         ${S.split && isNew ? `
         <div class="field shrink"><label>Which list?</label>
           <div class="seg">
@@ -297,6 +309,12 @@ function openItemForm(item = null) {
     $("#links", form).insertAdjacentHTML("beforeend", linkRow());
     $$("#links .link-row", form).at(-1).querySelector("input").focus();
   });
+  form.category.addEventListener("change", () => {
+    const isNewCat = form.category.value === "new";
+    form.newcat.classList.toggle("hidden", !isNewCat);
+    form.newcat.required = isNewCat;
+    if (isNewCat) form.newcat.focus();
+  });
   form.addEventListener("click", (e) => {
     if (e.target.closest("[data-rm]")) e.target.closest(".link-row").remove();
     if (e.target.closest("[data-close]")) m.close();
@@ -307,7 +325,9 @@ function openItemForm(item = null) {
     const links = $$(".link-row", form)
       .map((r) => ({ url: r.querySelector("[name=url]").value.trim(), label: r.querySelector("[name=label]").value.trim(), price: num(r.querySelector("[name=lprice]").value) }))
       .filter((l) => l.url);
-    const fields = { title: form.title.value.trim(), description: form.description.value.trim(), price: num(form.price.value), links };
+    const category_id = await resolveCategory(form.category.value, form.newcat.value);
+    if (category_id === undefined) return; // creating the new category failed
+    const fields = { title: form.title.value.trim(), description: form.description.value.trim(), price: num(form.price.value), links, category_id };
     if (!isNew) {
       if (await act(() => api(`/api/items/${item.id}`, { method: "PUT", body: fields }), "Saved")) m.close();
       return;
@@ -322,6 +342,23 @@ function openItemForm(item = null) {
     const ok = await act(() => api("/api/items", { method: "POST", body: { ...fields, list, position } }), `Added at #${position + 1}`);
     if (ok) flipMascot();
   });
+}
+
+/** The form's category choice as an id (or null). Creates a new category if asked. */
+async function resolveCategory(choice, newName) {
+  if (choice === "") return null;
+  if (choice !== "new") return Number(choice);
+  try {
+    const c = await api("/api/categories", {
+      method: "POST",
+      body: { name: newName.trim(), color: CATEGORY_COLORS[S.categories.length % CATEGORY_COLORS.length] },
+    });
+    S.categories.push(c);
+    return c.id;
+  } catch (e) {
+    toast(e.message, true);
+    return undefined;
+  }
 }
 
 // =====================================================================================
@@ -348,62 +385,101 @@ function budgetCut() {
   return cut;
 }
 
-function itemLi(item, listName) {
-  const other = listName === "need" ? "want" : "need";
-  const days = daysSince(item.created_at);
+let listBudget = null; // the List tab's budget filter; not saved, same as a buyer's
+let listCategory = null; // null = all, "none" = uncategorized, or a category id
+
+function ownerCard(item) {
+  const other = item.list === "need" ? "want" : "need";
   return `
-    <li class="item" data-id="${item.id}" data-list="${listName}">
-      ${rankBadge(item.rank)}
-      <div>
-        <div class="item-title">${esc(item.title)}</div>
-        ${item.description ? `<div class="item-desc clamp">${esc(item.description)}</div>` : ""}
-        <div class="item-meta">${priceHtml(item)} ${linksHtml(item)}
-          <span class="muted" title="added ${esc(item.created_at)} UTC">· ${days === 0 ? "new today" : days + "d on list"}</span></div>
+    <div>
+      <div class="item-title">${esc(item.title)}</div>
+      ${item.description ? `<div class="item-desc clamp">${esc(item.description)}</div>` : ""}
+      <div class="item-meta">${ageBadge(item)} ${categoryTag(item, S.categories)} ${priceHtml(item)} ${linksHtml(item)}</div>
+    </div>
+    <div class="item-actions menu">
+      <button class="btn small" data-menu aria-haspopup="true" aria-label="Actions for ${esc(item.title)}">⋯</button>
+      <div class="menu-pop hidden">
+        <button data-a="edit">✎ Edit</button>
+        <button data-a="rerank">↕ Re-rank</button>
+        ${S.split ? `<button data-a="move">⇄ Move to ${LIST_NAMES[other].toLowerCase()}</button>` : ""}
+        <button data-a="purchased">✓ Got it!</button>
+        <button data-a="removed" class="danger">✕ Remove</button>
       </div>
-      <div class="item-actions menu">
-        <button class="btn small" data-menu aria-haspopup="true">⋯</button>
-        <div class="menu-pop hidden">
-          <button data-a="edit">✎ Edit</button>
-          <button data-a="rerank">↕ Re-rank</button>
-          ${S.split ? `<button data-a="move">⇄ Move to ${LIST_NAMES[other].toLowerCase()}</button>` : ""}
-          <button data-a="purchased">✓ Got it!</button>
-          <button data-a="removed" class="danger">✕ Remove</button>
-        </div>
-      </div>
-    </li>`;
+    </div>`;
+}
+
+keepPathsDrawn(() => tab === "list");
+
+function renderPaths() {
+  const box = $("#paths");
+  if (!box) return;
+  box.className = `columns ${S.split ? "split" : ""}`;
+  box.innerHTML = activeListNames().map((name) => {
+    const items = filterByCategory(S.lists[name], listCategory);
+    return `
+    <section>
+      ${S.split ? `<div class="list-title"><h2>${LIST_NAMES[name]}</h2><span class="pill ${name}">${items.length}</span></div>` : ""}
+      <ol class="path">${pathHtml(items, listBudget, ownerCard, listCategory == null ? "Nothing here yet." : "Nothing in this category.")}</ol>
+    </section>`;
+  }).join("");
+  drawPaths(box);
 }
 
 function renderList() {
-  const cut = budgetCut();
   const total = activeListNames().reduce((n, k) => n + S.lists[k].length, 0);
-  const column = (name) => {
-    const items = S.lists[name];
-    let lis = items.map((it, k) => {
-      const line = S.budget != null && k === cut[name] ? `<li class="budget-line">budget runs out · ${money(S.budget, true)}</li>` : "";
-      return line + itemLi(it, name).replace('class="item"', `class="item${S.budget != null && k >= cut[name] ? " over-budget" : ""}"`);
-    }).join("");
-    if (!items.length) lis = `<li class="empty muted">Nothing here yet.</li>`;
-    return `
-      <section>
-        ${S.split ? `<div class="list-title"><h2>${LIST_NAMES[name]}</h2><span class="pill ${name}">${items.length}</span></div>` : ""}
-        <ol class="items">${lis}</ol>
-      </section>`;
-  };
   view.innerHTML = `
     <div class="panel">
       <div class="panel-head">
         <h2>${S.split ? "Needs & wants" : "Your wishlist"}</h2>
         <span class="muted">${total} ranked</span>
         <span class="spacer"></span>
-        <button class="btn gold" id="add">+ Add a thing</button>
+        <div class="toolbar">
+          ${total && S.categories.length ? `<span id="cat-slot"></span>` : ""}
+          ${total ? `<span id="budget-slot"></span>` : ""}
+          <button class="btn gold" id="add">+ Add a thing</button>
+        </div>
       </div>
       ${total === 0 ? `
         <div class="empty">${penny("big")}
           <p>An empty list! Add the first thing you want.<br>After that, every new thing has to fight for its spot.</p></div>`
-        : `<div class="columns ${S.split ? "split" : ""}">${activeListNames().map(column).join("")}</div>`}
+        : `<div id="paths"></div>`}
     </div>`;
   $("#add").addEventListener("click", () => openItemForm());
+  // Forget a filter whose category was deleted.
+  if (typeof listCategory === "number" && !S.categories.some((c) => c.id === listCategory)) listCategory = null;
+  if (total && S.categories.length) {
+    const all = activeListNames().flatMap((k) => S.lists[k]);
+    $("#cat-slot").replaceWith(categoryFilter(S.categories, all, (c) => { listCategory = c; renderPaths(); }, { initial: listCategory }));
+  }
+  if (total) $("#budget-slot").replaceWith(budgetField((b) => { listBudget = b; renderPaths(); }, listBudget));
   view.onclick = onListClick;
+  view.onkeydown = null;
+  if (total) onCardOpen($("#paths"), openItemDetail);
+  renderPaths();
+}
+
+function openItemDetail(id, from) {
+  const item = findItem(id);
+  if (!item) return;
+  const other = item.list === "need" ? "want" : "need";
+  const d = openDetail(item, from, {
+    split: S.split,
+    category: categoryOf(item, S.categories),
+    footer: `
+      <div class="modal-foot detail-actions">
+        <button class="btn small" data-a="edit">✎ Edit</button>
+        <button class="btn small" data-a="rerank">↕ Re-rank</button>
+        ${S.split ? `<button class="btn small" data-a="move">⇄ Move to ${LIST_NAMES[other].toLowerCase()}</button>` : ""}
+        <button class="btn small ghost" data-a="removed">✕ Remove</button>
+        <button class="btn mint" data-a="purchased">✓ Got it!</button>
+      </div>`,
+  });
+  d.el.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-a]");
+    if (!a) return;
+    d.close();
+    doAction(a.dataset.a, item, item.list);
+  });
 }
 
 function findItem(id) {
@@ -413,16 +489,26 @@ function findItem(id) {
   }
 }
 
+/** Close every open item menu except `keep`. */
+function closeMenus(keep = null) {
+  $$(".menu-pop").forEach((p) => { if (p !== keep) p.classList.add("hidden"); });
+}
+// Clicks anywhere outside a menu, and Escape, close open menus.
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+
 async function onListClick(e) {
   const menuBtn = e.target.closest("[data-menu]");
-  $$(".menu-pop").forEach((p) => { if (!menuBtn || p !== menuBtn.nextElementSibling) p.classList.add("hidden"); });
+  closeMenus(menuBtn?.nextElementSibling);
   if (menuBtn) return menuBtn.nextElementSibling.classList.toggle("hidden");
   const a = e.target.closest("[data-a]");
   if (!a) return;
-  const li = a.closest(".item");
-  const item = findItem(Number(li.dataset.id));
-  const listName = li.dataset.list;
-  switch (a.dataset.a) {
+  const li = a.closest("[data-id]");
+  doAction(a.dataset.a, findItem(Number(li.dataset.id)), li.dataset.list);
+}
+
+async function doAction(action, item, listName) {
+  switch (action) {
     case "edit": return openItemForm(item);
     case "rerank": {
       const pos = await findPosition(item, listName, `Re-rank: ${item.title}`);
@@ -437,9 +523,9 @@ async function onListClick(e) {
     }
     case "purchased":
     case "removed": {
-      const ok = await act(() => api(`/api/items/${item.id}/status`, { method: "POST", body: { status: a.dataset.a } }),
-        a.dataset.a === "purchased" ? `Treat yourself! ${item.title} → history` : `Removed ${item.title}`);
-      if (ok && a.dataset.a === "purchased") flipMascot();
+      const ok = await act(() => api(`/api/items/${item.id}/status`, { method: "POST", body: { status: action } }),
+        action === "purchased" ? `Treat yourself! ${item.title} → history` : `Removed ${item.title}`);
+      if (ok && action === "purchased") flipMascot();
     }
   }
 }
@@ -495,8 +581,8 @@ function cumulativeChart(series) {
        <text x="${W - 12}" y="${y(S.budget) - 6}" text-anchor="end" style="fill:#ffc93c">budget ${money(S.budget, true)}</text>` : "";
   return `
     <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative cost by rank">
-      <line x1="${P}" x2="${P}" y1="8" y2="${H - P}" stroke="#36307a" stroke-width="2"/>
-      <line x1="${P}" x2="${W - 10}" y1="${H - P}" y2="${H - P}" stroke="#36307a" stroke-width="2"/>
+      <line x1="${P}" x2="${P}" y1="8" y2="${H - P}" stroke="#2d3e82" stroke-width="2"/>
+      <line x1="${P}" x2="${W - 10}" y1="${H - P}" y2="${H - P}" stroke="#2d3e82" stroke-width="2"/>
       <text x="${P - 4}" y="16" text-anchor="end">${money(maxY, true)}</text>
       <text x="${P - 4}" y="${H - P}" text-anchor="end">$0</text>
       <text x="${(W + P) / 2}" y="${H - 8}" text-anchor="middle">rank →</text>
@@ -601,13 +687,47 @@ function renderStats() {
     <div class="panel">
       <div class="panel-head"><h2>Value per dollar</h2></div>
       ${vpdHtml}
-    </div>`;
+    </div>
+    ${byCategoryHtml(all)}`;
 
   $("#budget-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const b = e.target.budget.value;
     act(() => api("/api/settings", { method: "PUT", body: { budget: b === "" ? null : Number(b), curve: e.target.curve.value } }), "Budget set");
   });
+}
+
+/** Per-category breakdown: what's on the list, what it costs, what's been bought. */
+function byCategoryHtml(active) {
+  if (!S.categories.length) {
+    return `<div class="panel"><div class="panel-head"><h2>By category</h2></div>
+      <p class="muted">Make categories in Settings (or from the item form) to see a breakdown here.</p></div>`;
+  }
+  const bought = (history || []).filter((i) => i.status === "purchased");
+  const groups = [...S.categories, { id: null, name: "Uncategorized", color: "#8fa0cf" }].map((c) => {
+    const items = active.filter((i) => i.category_id === c.id);
+    const got = bought.filter((i) => i.category_id === c.id);
+    const top = items.reduce((best, i) => (!best || i.rank < best.rank ? i : best), null);
+    return { c, items, cost: sumPrices(items), top, got, spent: sumPrices(got) };
+  }).filter((g) => g.c.id != null || g.items.length || g.got.length);
+  const maxCost = Math.max(...groups.map((g) => g.cost), 1);
+  return `
+    <div class="panel">
+      <div class="panel-head"><h2>By category</h2></div>
+      <table class="cat-table">
+        <tr><th>Category</th><th class="num">On list</th><th>List cost</th><th>Highest ranked</th><th class="num">Bought</th><th class="num">Spent</th></tr>
+        ${groups.map((g) => `
+          <tr>
+            <td><span class="cat-tag" style="--c:${esc(g.c.color)}">${esc(g.c.name)}</span></td>
+            <td class="num">${g.items.length}</td>
+            <td><div class="cost-cell"><span class="bar" style="--c:${esc(g.c.color)};width:${Math.round((g.cost / maxCost) * 100)}%"></span>${money(g.cost, true)}</div></td>
+            <td>${g.top ? `#${g.top.rank + 1}${S.split ? ` ${g.top.list}` : ""} ${esc(g.top.title)}` : `<span class="muted">—</span>`}</td>
+            <td class="num">${g.got.length}</td>
+            <td class="num">${money(g.spent, true)}</td>
+          </tr>`).join("")}
+      </table>
+      <p class="muted">"Highest ranked" is the item from that category furthest up its list.</p>
+    </div>`;
 }
 
 // =====================================================================================
@@ -703,6 +823,25 @@ function renderSettings() {
       <br><button class="btn small" id="rotate">New link (old one stops working)</button>
     </div>
     <div class="panel">
+      <div class="panel-head"><h2>Categories</h2></div>
+      <p class="muted">Group things however you like. Each item can have one category; you and buyers can filter the list by it.
+        Click a color square to change its color.</p>
+      ${S.categories.length ? `<ul class="cat-list">${S.categories.map((c) => {
+        const n = activeListNames().reduce((k, l) => k + S.lists[l].filter((i) => i.category_id === c.id).length, 0);
+        return `
+        <li data-cat="${c.id}">
+          <button type="button" class="swatch" style="--c:${esc(c.color)}" data-c="color" title="Change color" aria-label="Change color of ${esc(c.name)}"></button>
+          <input value="${esc(c.name)}" maxlength="40" data-c="name" aria-label="Category name">
+          <span class="muted">${n} on list</span>
+          <button type="button" class="btn ghost small" data-c="delete">delete</button>
+        </li>`;
+      }).join("")}</ul>` : ""}
+      <form id="cat-add" class="row" style="max-width:480px">
+        <input name="name" maxlength="40" placeholder="New category, e.g. Outdoor gear" required>
+        <button class="btn gold shrink" type="submit">+ Add</button>
+      </form>
+    </div>
+    <div class="panel">
       <div class="panel-head"><h2>Needs & wants</h2><span class="spacer"></span>
         <span class="pill ${S.split ? "need" : ""}">${S.split ? "split" : "one list"}</span></div>
       <p class="muted">${S.split
@@ -723,6 +862,7 @@ function renderSettings() {
     act(() => api("/api/share/rotate", { method: "POST" }), "New share link made");
   });
   $("#split").addEventListener("click", () => (S.split ? mergeLists() : splitList(count)));
+  wireCategorySettings();
   $("#logout")?.addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); location.reload(); });
 }
 
@@ -789,3 +929,37 @@ function mergeLists() {
 }
 
 boot().catch((e) => { view.innerHTML = `<div class="panel">Couldn't load: ${esc(e.message)}</div>`; });
+
+
+function wireCategorySettings() {
+  const catById = (el) => S.categories.find((c) => c.id === Number(el.closest("[data-cat]").dataset.cat));
+  const save = (c, changes, msg) =>
+    act(() => api(`/api/categories/${c.id}`, { method: "PUT", body: { name: c.name, color: c.color, ...changes } }), msg);
+
+  $("#cat-add").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    act(() => api("/api/categories", { method: "POST", body: { name, color: CATEGORY_COLORS[S.categories.length % CATEGORY_COLORS.length] } }), `Added ${name}`);
+  });
+  $$(".cat-list [data-c]").forEach((el) => {
+    const c = catById(el);
+    if (el.dataset.c === "color") {
+      el.addEventListener("click", () => {
+        const next = CATEGORY_COLORS[(CATEGORY_COLORS.indexOf(c.color) + 1) % CATEGORY_COLORS.length];
+        save(c, { color: next });
+      });
+    } else if (el.dataset.c === "name") {
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter") el.blur(); });
+      el.addEventListener("change", () => {
+        const name = el.value.trim();
+        if (!name) { el.value = c.name; return; }
+        save(c, { name }, "Renamed");
+      });
+    } else if (el.dataset.c === "delete") {
+      el.addEventListener("click", () => {
+        if (!el.dataset.armed) { el.dataset.armed = "1"; el.textContent = "sure? its items keep their rank"; return; }
+        act(() => api(`/api/categories/${c.id}`, { method: "DELETE" }), `Deleted ${c.name}`);
+      });
+    }
+  });
+}

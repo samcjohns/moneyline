@@ -1,6 +1,10 @@
-// Public, read-only view of the ranked list(s).
+// Public, read-only view of the ranked list(s), laid out as a path.
+// The budget field lets a buyer see what's in their range without losing the ranking.
 
-import { $, esc, api, penny, priceHtml, linksHtml, rankBadge } from "/common.js";
+import {
+  $, esc, api, penny, priceHtml, linksHtml, ageBadge, pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
+  categoryOf, categoryTag, filterByCategory, categoryFilter,
+} from "/common.js";
 
 $("#mascot").innerHTML = penny();
 const view = $("#view");
@@ -13,30 +17,57 @@ const BLURB = {
   want: "Fun stuff. Ranked, of course.",
 };
 
-function column(name, items, split) {
-  return `
+let data = null;
+let budget = null;
+let category = null;
+
+const card = (i) => `
+  <div>
+    <div class="item-title">${esc(i.title)}</div>
+    ${i.description ? `<div class="item-desc clamp">${esc(i.description)}</div>` : ""}
+    <div class="item-meta">${ageBadge(i)} ${categoryTag(i, data.categories)} ${priceHtml(i)} ${linksHtml(i)}</div>
+  </div>`;
+
+function renderPaths() {
+  const box = $("#paths");
+  const names = data.split ? ["need", "want"] : ["all"];
+  box.className = `columns ${data.split ? "split" : ""}`;
+  box.innerHTML = names.map((n) => {
+    const items = filterByCategory(data.lists[n], category);
+    return `
     <section>
-      <div class="list-title"><h2>${NAMES[name]}</h2>${split ? `<span class="pill ${name}">${items.length}</span>` : ""}</div>
-      <p class="muted" style="margin:0 4px 12px">${BLURB[name]}</p>
-      <ol class="items">${items.length ? items.map((i) => `
-        <li class="item" style="grid-template-columns:auto 1fr">
-          ${rankBadge(i.rank)}
-          <div>
-            <div class="item-title">${esc(i.title)}</div>
-            ${i.description ? `<div class="item-desc">${esc(i.description)}</div>` : ""}
-            <div class="item-meta">${priceHtml(i)} ${linksHtml(i)}</div>
-          </div>
-        </li>`).join("") : `<li class="empty">Nothing here right now.</li>`}</ol>
+      <div class="list-title"><h2>${NAMES[n]}</h2>${data.split ? `<span class="pill ${n}">${items.length}</span>` : ""}</div>
+      <p class="muted" style="margin:0 4px 4px">${BLURB[n]}</p>
+      <ol class="path">${pathHtml(items, budget, card, category == null ? "Nothing here right now." : "Nothing in this category.")}</ol>
     </section>`;
+  }).join("");
+  drawPaths(box);
 }
+
+keepPathsDrawn(() => data != null);
 
 api(`/api/share/${encodeURIComponent(token)}`)
   .then((d) => {
-    const names = d.split ? ["need", "want"] : ["all"];
+    data = d;
     view.innerHTML = `
       <div class="panel">
-        <div class="columns ${d.split ? "split" : ""}">${names.map((n) => column(n, d.lists[n], d.split)).join("")}</div>
+        <div class="panel-head">
+          <div id="cat-slot"></div>
+          <div id="budget-slot"></div>
+          <span class="muted">Pick a category, or type what you'd like to spend: the things that fit move to the top, still in order.</span>
+        </div>
+        <div id="paths"></div>
       </div>`;
+    const all = Object.values(d.lists).flat();
+    if (d.categories.some((c) => all.some((i) => i.category_id === c.id))) {
+      $("#cat-slot").replaceWith(categoryFilter(d.categories, all, (c) => { category = c; renderPaths(); }, { hideEmpty: true }));
+    } else $("#cat-slot").remove();
+    $("#budget-slot").replaceWith(budgetField((b) => { budget = b; renderPaths(); }));
+    onCardOpen($("#paths"), (id, from) => {
+      const item = Object.values(data.lists).flat().find((i) => i.id === id);
+      if (item) openDetail(item, from, { split: data.split, category: categoryOf(item, data.categories) });
+    });
+    renderPaths();
   })
   .catch((e) => {
     view.innerHTML = `<div class="panel empty">${penny("big")}<h2>Hmm.</h2><p>${esc(e.message)}</p></div>`;

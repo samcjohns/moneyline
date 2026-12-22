@@ -5,6 +5,7 @@ import hmac
 import logging
 import os
 import secrets
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
@@ -34,6 +35,15 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Moneyline", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def no_stale_assets(request: Request, call_next):
+    # Revalidate every file on each load (cheap: ETag -> 304), so a rebuild shows up
+    # right away instead of the browser serving a heuristically cached old copy.
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 
 # --- Auth ------------------------------------------------------------------------
@@ -108,6 +118,12 @@ class ItemFields(BaseModel):
     description: str = Field(default="", max_length=5000)
     price: Optional[float] = Field(default=None, ge=0)
     links: list[LinkIn] = Field(default_factory=list, max_length=20)
+    category_id: Optional[int] = None
+
+
+class CategoryIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
 
 
 class ItemCreate(ItemFields):
@@ -202,8 +218,60 @@ def state():
             "budget": float(b) if (b := db.get_setting(conn, "budget")) else None,
             "curve": db.get_setting(conn, "curve"),
             "share_token": db.get_setting(conn, "share_token"),
+            "categories": categories(conn),
             "lists": active_lists(conn),
         }
+
+
+# --- Categories ------------------------------------------------------------------
+
+
+def categories(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT id, name, color FROM categories ORDER BY name COLLATE NOCASE")]
+
+
+def check_category(conn, category_id: Optional[int]) -> Optional[int]:
+    if category_id is not None and not conn.execute(
+        "SELECT 1 FROM categories WHERE id = ?", (category_id,)
+    ).fetchone():
+        raise HTTPException(400, "That category doesn't exist")
+    return category_id
+
+
+def save_category(conn, body: CategoryIn, category_id: Optional[int] = None) -> dict:
+    name = " ".join(body.name.split())
+    try:
+        if category_id is None:
+            cur = conn.execute("INSERT INTO categories (name, color) VALUES (?, ?)", (name, body.color))
+            category_id = cur.lastrowid
+        else:
+            cur = conn.execute(
+                "UPDATE categories SET name = ?, color = ? WHERE id = ?", (name, body.color, category_id)
+            )
+            if not cur.rowcount:
+                raise HTTPException(404, "No such category")
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, f"There's already a category called {name}")
+    return dict(conn.execute("SELECT id, name, color FROM categories WHERE id = ?", (category_id,)).fetchone())
+
+
+@app.post("/api/categories", dependencies=owner, status_code=201)
+def create_category(body: CategoryIn):
+    with db.tx() as conn:
+        return save_category(conn, body)
+
+
+@app.put("/api/categories/{category_id}", dependencies=owner)
+def update_category(category_id: int, body: CategoryIn):
+    with db.tx() as conn:
+        return save_category(conn, body, category_id)
+
+
+@app.delete("/api/categories/{category_id}", dependencies=owner, status_code=204)
+def delete_category(category_id: int):
+    """Items in it become uncategorized (ON DELETE SET NULL); nothing else changes."""
+    with db.tx() as conn:
+        conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
 
 
 @app.get("/api/history", dependencies=owner)
@@ -217,8 +285,8 @@ def create_item(body: ItemCreate):
     with db.tx() as conn:
         check_list(conn, body.list)
         cur = conn.execute(
-            "INSERT INTO items (title, description, price, list) VALUES (?, ?, ?, ?)",
-            (body.title.strip(), body.description.strip(), body.price, body.list),
+            "INSERT INTO items (title, description, price, list, category_id) VALUES (?, ?, ?, ?, ?)",
+            (body.title.strip(), body.description.strip(), body.price, body.list, check_category(conn, body.category_id)),
         )
         item_id = cur.lastrowid
         save_links(conn, item_id, body.links)
@@ -231,8 +299,8 @@ def update_item(item_id: int, body: ItemFields):
     with db.tx() as conn:
         get_item(conn, item_id)
         conn.execute(
-            "UPDATE items SET title = ?, description = ?, price = ? WHERE id = ?",
-            (body.title.strip(), body.description.strip(), body.price, item_id),
+            "UPDATE items SET title = ?, description = ?, price = ?, category_id = ? WHERE id = ?",
+            (body.title.strip(), body.description.strip(), body.price, check_category(conn, body.category_id), item_id),
         )
         save_links(conn, item_id, body.links)
         return get_item(conn, item_id)
@@ -309,7 +377,7 @@ def rotate_share():
 
 # --- Public share view -----------------------------------------------------------
 
-PUBLIC_FIELDS = ("id", "title", "description", "list", "rank", "links", "effective_price")
+PUBLIC_FIELDS = ("id", "title", "description", "list", "rank", "links", "effective_price", "created_at", "category_id")
 
 
 @app.get("/api/share/{token}")
@@ -320,6 +388,7 @@ def share(token: str):
         lists = active_lists(conn)
         return {
             "split": db.get_setting(conn, "split") == "1",
+            "categories": categories(conn),
             "lists": {k: [{f: i[f] for f in PUBLIC_FIELDS} for i in v] for k, v in lists.items()},
         }
 

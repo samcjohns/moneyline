@@ -2,14 +2,14 @@
    hard drop shadows, neon glows, chunky pixel type. */
 
 :root {
-  --ink: #0c0b1d;
-  --ink-2: #110f29;
-  --panel: #17153a;
-  --panel-2: #211e4f;
-  --edge: #36307a;
-  --edge-2: #4a42a3;
-  --text: #f3eefc;
-  --muted: #9b93c9;
+  --ink: #0a0e1f;
+  --ink-2: #0e1431;
+  --panel: #141c42;
+  --panel-2: #1c2757;
+  --edge: #2d3e82;
+  --edge-2: #4258ad;
+  --text: #eef2fd;
+  --muted: #8fa0cf;
   --gold: #ffc93c;
   --gold-deep: #8a5a00;
   --mint: #4dffb4;
@@ -23,7 +23,7 @@
   --font-body: "VT323", ui-monospace, monospace;
 
   --ring: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge);
-  --ring-drop: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge), 6px 6px 0 4px #05040e;
+  --ring-drop: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge), 6px 6px 0 4px #040713;
   --snap: cubic-bezier(.34, 1.56, .64, 1);
   --out: cubic-bezier(.22, 1, .36, 1);
 }
@@ -40,7 +40,7 @@ body {
     radial-gradient(2px 2px at 36% 72%, #ffc93c33 50%, transparent 51%),
     radial-gradient(1px 1px at 88% 64%, #ffffff33 50%, transparent 51%),
     radial-gradient(2px 2px at 60% 30%, #6fd3ff2a 50%, transparent 51%),
-    radial-gradient(ellipse at 50% -10%, #2a1f6b 0%, transparent 60%),
+    radial-gradient(ellipse at 50% -10%, #1d2e78 0%, transparent 60%),
     var(--ink);
   background-size: 220px 220px, 300px 300px, 260px 260px, 340px 340px, 400px 400px, 100% 100%, auto;
   background-attachment: fixed;
@@ -126,7 +126,7 @@ h3 { font-size: 16px; }
   border: 0;
   padding: 10px 14px;
   cursor: pointer;
-  box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2), 0 4px 0 4px #08071a;
+  box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2), 0 4px 0 4px #060a1c;
   transition: transform .12s var(--snap), box-shadow .12s, filter .12s;
   text-decoration: none;
   display: inline-flex;
@@ -135,7 +135,7 @@ h3 { font-size: 16px; }
   white-space: nowrap;
 }
 .btn:hover { filter: brightness(1.15); transform: translateY(-2px); }
-.btn:active { transform: translateY(3px); box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2), 0 1px 0 4px #08071a; }
+.btn:active { transform: translateY(3px); box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2), 0 1px 0 4px #060a1c; }
 .btn:focus-visible, .tab:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
   outline: 2px dashed var(--gold);
   outline-offset: 6px;
@@ -203,7 +203,7 @@ kbd {
   place-items: center;
   color: var(--ink);
   background: var(--muted);
-  box-shadow: 0 3px 0 #05040e;
+  box-shadow: 0 3px 0 #040713;
 }
 .rank.r1 { background: var(--gold); box-shadow: 0 3px 0 var(--gold-deep), 0 0 18px #ffc93c66; }
 .rank.r2 { background: #d9e2ff; }
@@ -229,7 +229,7 @@ kbd {
 .pill.need { background: var(--mint); }
 .pill.want { background: var(--pink); }
 .pill.purchased { background: var(--gold); }
-.pill.removed { background: #77708f; }
+.pill.removed { background: #6f7a96; }
 
 .item-actions { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
 .menu { position: relative; }
@@ -321,7 +321,7 @@ textarea { min-height: 80px; resize: vertical; }
 .modal-back {
   position: fixed;
   inset: 0;
-  background: #06051290;
+  background: #05081690;
   backdrop-filter: blur(2px);
   display: grid;
   place-items: center;
@@ -334,7 +334,7 @@ textarea { min-height: 80px; resize: vertical; }
   max-height: calc(100vh - 32px);
   overflow: auto;
   background: var(--panel);
-  box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--edge-2), 10px 10px 0 4px #05040e, 0 0 40px #ffc93c1f;
+  box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--edge-2), 10px 10px 0 4px #040713, 0 0 40px #ffc93c1f;
   padding: 22px;
   animation: pop .25s var(--snap);
 }
@@ -430,3 +430,168 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* --- path view (List tab) -------------------------------------------------------
+   Items are stops on a winding road. The road is an SVG drawn behind the stops by
+   drawPaths() in app.js, measured from where each rank node actually sits. */
+
+.path { position: relative; list-style: none; margin: 0; padding: 0 0 8px; }
+.trail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: visible; }
+.trail .road { stroke: var(--panel-2); stroke-width: 16; fill: none; stroke-linejoin: miter; }
+.trail .edge { stroke: var(--edge); stroke-width: 20; fill: none; stroke-linejoin: miter; }
+.trail .dash { stroke: var(--gold); stroke-width: 4; stroke-dasharray: 8 8; fill: none; opacity: .85; }
+.trail .dash.over { stroke: var(--edge-2); opacity: .7; }
+
+.path-cap {
+  position: relative;
+  z-index: 1;
+  font-family: var(--font-display);
+  font-size: 11px;
+  color: var(--gold);
+  margin: 0 0 4px;
+  display: flex;
+}
+.path-cap span { background: var(--panel); padding: 2px 6px; box-shadow: var(--ring); }
+
+.stop {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-top: 44px;
+  padding-right: 34%;
+  animation: drop-in .35s var(--snap) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+.stop.right { flex-direction: row-reverse; padding-right: 0; padding-left: 34%; }
+.columns.split .stop { padding-right: 12%; }
+.columns.split .stop.right { padding-right: 0; padding-left: 12%; }
+/* An open menu lifts its whole stop above the stops below it. */
+.stop:has(.menu-pop:not(.hidden)) { z-index: 30; }
+
+.stop .rank {
+  flex: 0 0 auto;
+  min-width: 54px;
+  height: 54px;
+  font-size: 22px;
+  box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--edge-2), 0 5px 0 5px #040713;
+}
+.stop .rank.r1 { box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--gold), 0 5px 0 5px var(--gold-deep), 0 0 22px #ffc93c77; }
+.stop .item { flex: 1; min-width: 0; grid-template-columns: 1fr auto; margin: 0; animation: none; }
+.stop.over-budget .item, .stop.over-budget .rank { opacity: .5; }
+.stop.right .item { text-align: right; }
+.stop.right .item-meta { justify-content: flex-end; }
+
+.path .budget-line { position: relative; z-index: 1; margin: 14px 0 -10px; }
+.path .budget-line span { background: var(--panel); padding: 0 6px; }
+
+@media (max-width: 640px) {
+  .stop, .stop.right, .columns.split .stop, .columns.split .stop.right { flex-direction: row; padding: 0; margin-top: 28px; }
+  .stop.right .item { text-align: left; }
+  .stop.right .item-meta { justify-content: flex-start; }
+  .stop .item { grid-template-columns: 1fr; }
+}
+
+/* --- budget filter --------------------------------------------------------------- */
+
+.budget-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--ink-2);
+  padding: 6px 10px;
+  box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--gold), 0 0 18px #ffc93c26;
+  margin: 4px 4px 10px;
+  width: fit-content;
+}
+.budget-field label { margin: 0; font-family: var(--font-display); font-size: 13px; color: var(--gold); }
+.budget-field .dollar { font-family: var(--font-display); font-size: 16px; color: var(--gold); }
+.budget-field input { width: 130px; padding: 4px 8px; font-size: 24px; }
+.path-note { position: relative; z-index: 1; margin: 16px 0 -8px 72px; }
+
+/* --- budget field in a panel header ----------------------------------------------- */
+.panel-head .budget-field { margin: 4px 10px 4px 4px; }
+
+/* --- clickable cards on the path --------------------------------------------------- */
+.stop .item { cursor: pointer; transition: transform .15s var(--snap), box-shadow .15s; }
+.stop .item:hover { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--gold), 0 0 18px #ffc93c22; }
+.stop .item:focus-visible { outline: 2px dashed var(--gold); outline-offset: 6px; }
+
+/* --- item detail ------------------------------------------------------------------ */
+.modal-back.soft { background: #0407146b; backdrop-filter: none; animation: fade .2s ease-out; }
+.modal.detail { position: relative; width: min(620px, 100%); animation: none; padding: 26px; }
+.detail-x { position: absolute; top: 10px; right: 10px; }
+.detail-head { display: flex; gap: 18px; align-items: center; margin: 4px 70px 16px 0; }
+.detail-head .rank { min-width: 64px; height: 64px; font-size: 26px; }
+.kicker { font-family: var(--font-display); font-size: 11px; color: var(--gold); margin-bottom: 4px; }
+.detail-title { font-family: var(--font-body); font-size: 42px; line-height: .95; word-break: break-word; letter-spacing: 0; }
+.detail-price { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; margin-bottom: 14px; }
+.price.big { font-size: 24px; text-shadow: 0 0 12px #ffc93c55; }
+.detail-desc { white-space: pre-line; background: var(--ink-2); box-shadow: var(--ring); padding: 12px 14px; margin: 4px 4px 18px; }
+.detail-sub { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+.detail-links { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 10px; }
+.detail-link {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 4px; padding: 8px 12px;
+  background: var(--panel-2); box-shadow: var(--ring);
+  color: var(--text); text-decoration: none;
+  transition: transform .12s var(--snap);
+}
+.detail-link:hover { transform: translateX(4px); color: var(--gold); }
+.dl-label { font-size: 24px; color: var(--sky); }
+.dl-spacer { flex: 1; }
+.dl-go { color: var(--gold); }
+.detail-meta { margin-top: 4px; }
+.detail-actions { justify-content: space-between; border-top: 2px solid var(--panel-2); padding-top: 16px; }
+
+/* --- age badges ------------------------------------------------------------------ */
+.age { font-family: var(--font-display); font-size: 11px; white-space: nowrap; }
+.age.new { color: var(--mint); text-shadow: 0 0 8px #4dffb466; }
+.age.proven {
+  color: var(--ink);
+  background: var(--gold);
+  padding: 2px 7px;
+  box-shadow: 0 2px 0 var(--gold-deep), 0 0 14px #ffc93c55;
+}
+.detail-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+/* the "!" after New: same pixel font and green, with a slow arcade blink */
+.age.new .bang { display: inline-block; margin-left: 2px; color: var(--mint); animation: blink 1.2s steps(1) infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+
+/* --- categories -------------------------------------------------------------------- */
+.cat-tag {
+  font-family: var(--font-display);
+  font-size: 10px;
+  color: var(--c);
+  padding: 2px 6px;
+  background: color-mix(in srgb, var(--c) 14%, transparent);
+  box-shadow: inset 0 0 0 1px var(--c);
+  white-space: nowrap;
+}
+.kicker .cat-tag { margin-left: 8px; }
+.cat-field select { width: auto; max-width: 220px; font-size: 20px; padding: 3px 8px; }
+
+.cat-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 10px; max-width: 560px; }
+.cat-list li { display: flex; align-items: center; gap: 12px; }
+.cat-list input { flex: 1; font-size: 20px; padding: 4px 8px; }
+.cat-list .muted { white-space: nowrap; }
+.swatch {
+  width: 28px; height: 28px; flex: 0 0 auto; border: 0; cursor: pointer;
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2), 0 3px 0 4px #040713;
+  transition: transform .12s var(--snap);
+}
+.swatch:hover { transform: rotate(-8deg) scale(1.1); }
+
+.cost-cell { display: flex; align-items: center; gap: 8px; min-width: 140px; }
+.cost-cell .bar { height: 10px; min-width: 2px; max-width: 90px; background: var(--c); box-shadow: 0 0 8px color-mix(in srgb, var(--c) 50%, transparent); }
+.cat-table td { vertical-align: middle; }
+
+/* Category, Budget and "Add a thing" stay together, wrapping to their own row if needed. */
+.toolbar { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+.toolbar .budget-field { margin: 4px; }
+.budget-field input { width: 96px; }
+.cat-field select { max-width: 180px; }
+.toolbar { flex-wrap: nowrap; }
+@media (max-width: 640px) { .toolbar { flex-wrap: wrap; justify-content: flex-start; margin-left: 0; } }

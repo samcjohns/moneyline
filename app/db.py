@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS categories (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    name   TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    color  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS items (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     title        TEXT NOT NULL,
@@ -24,7 +30,8 @@ CREATE TABLE IF NOT EXISTS items (
     rank         INTEGER,
     status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'purchased', 'removed')),
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    closed_at    TEXT
+    closed_at    TEXT,
+    category_id  INTEGER REFERENCES categories (id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS items_rank ON items (status, list, rank);
 
@@ -58,6 +65,7 @@ def init() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
+        migrate(conn)
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
         # Secrets are generated once and kept in the database so they survive restarts.
@@ -141,3 +149,12 @@ def place(conn: sqlite3.Connection, item_id: int, list_name: str, position: int)
 
 def close_gap(conn: sqlite3.Connection, list_name: str) -> None:
     write_ranks(conn, list_name, ordered_ids(conn, list_name))
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Bring databases made by older versions up to the current schema."""
+    item_cols = {r["name"] for r in conn.execute("PRAGMA table_info(items)")}
+    if "category_id" not in item_cols:
+        conn.execute(
+            "ALTER TABLE items ADD COLUMN category_id INTEGER REFERENCES categories (id) ON DELETE SET NULL"
+        )

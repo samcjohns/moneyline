@@ -86,8 +86,9 @@ h3 { font-size: 16px; }
   color: var(--gold);
   text-shadow: -2px 1px var(--pink), 2px -1px var(--sky), 0 0 16px #ffc93c55;
 }
+.tagline { color: var(--muted); font-size: 20px; margin-top: 2px; }
 
-.tabs { display: flex; gap: 10px; margin-left: auto; }
+.tabs { display: flex; gap: 10px; margin-left: auto; flex-wrap: wrap; }
 .tab {
   font-family: var(--font-display);
   font-size: 13px;
@@ -104,16 +105,6 @@ h3 { font-size: 16px; }
   color: var(--ink);
   background: var(--gold);
   box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--gold), 0 3px 0 4px var(--gold-deep);
-}
-
-/* When the tabs don't fit beside the name they get their own full-width row, with text and
-   padding scaled to the screen so all five always fit on one line. */
-@media (max-width: 800px) {
-  .topbar { flex-wrap: wrap; }
-  .tabs { width: 100%; margin: 0; padding: 0 4px; gap: clamp(9px, 2.4vw, 14px); }
-  .tabs > * { flex: 1 1 auto; }
-  .tab { font-size: clamp(8px, 2.9vw, 15px); padding: 12px clamp(1px, 1vw, 12px); white-space: nowrap; text-align: center; }
-  .me-menu .tab { width: 100%; }
 }
 
 /* --- mascot ------------------------------------------------------------------ */
@@ -406,9 +397,6 @@ td.num, th.num { text-align: right; }
 tr.win td:first-child { box-shadow: inset 3px 0 var(--mint); }
 tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 
-/* Wide tables scroll inside their panel instead of stretching the page. */
-.table-scroll { overflow-x: auto; }
-
 .chart { width: 100%; height: auto; display: block; }
 .chart text { font-family: var(--font-body); fill: var(--muted); font-size: 16px; }
 
@@ -433,6 +421,8 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 
 @media (max-width: 640px) {
   body { font-size: 20px; }
+  .topbar { flex-wrap: wrap; }
+  .tabs { margin-left: 0; width: 100%; }
   .item { grid-template-columns: auto 1fr; }
   .item-actions { grid-column: 1 / -1; flex-direction: row; justify-content: flex-end; }
 }
@@ -461,7 +451,7 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
   margin: 0 0 4px;
   display: flex;
 }
-.path-cap span { background: var(--panel); padding: 2px 6px; box-shadow: var(--ring); }
+.path-cap > span { background: var(--panel); padding: 2px 6px; box-shadow: var(--ring); }
 
 .stop {
   position: relative;
@@ -477,6 +467,8 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 .stop.right { flex-direction: row-reverse; padding-right: 0; padding-left: 34%; }
 .columns.split .stop { padding-right: 12%; }
 .columns.split .stop.right { padding-right: 0; padding-left: 12%; }
+/* An open menu lifts its whole stop above the stops below it. */
+.stop:has(.menu-pop:not(.hidden)) { z-index: 30; }
 
 .stop .rank {
   flex: 0 0 auto;
@@ -486,22 +478,25 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
   box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--edge-2), 0 5px 0 5px #040713;
 }
 .stop .rank.r1 { box-shadow: 0 0 0 3px var(--ink), 0 0 0 5px var(--gold), 0 5px 0 5px var(--gold-deep), 0 0 22px #ffc93c77; }
-.stop .item { flex: 1; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin: 0; animation: none; }
+.stop .item { flex: 1; min-width: 0; grid-template-columns: 1fr auto; margin: 0; animation: none; }
 .stop.over-budget .item, .stop.over-budget .rank { opacity: .5; }
-.stop .item-title { font-size: 24px; }
-.stop .pending-tag { display: inline-block; margin-top: 6px; }
+.stop.right .item { text-align: right; }
+.stop.right .item-meta { justify-content: flex-end; }
+/* Links sit together on their own line at the bottom of a path card. Elsewhere the
+   wrapper is invisible to layout and the chips flow inline with the rest of the meta. */
 .links { display: contents; }
+.stop .links { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
+.stop.right .links { justify-content: flex-end; }
 
 .path .budget-line { position: relative; z-index: 1; margin: 14px 0 -10px; }
 .path .budget-line span { background: var(--panel); padding: 0 6px; }
 
 @media (max-width: 640px) {
-  .stop, .stop.right, .columns.split .stop, .columns.split .stop.right { flex-direction: row; padding: 0; }
-  .stop, .stop.right, .columns.split .stop, .columns.split .stop.right { gap: 16px; margin-top: 18px; }
-  .stop .rank { min-width: 40px; height: 40px; font-size: 16px; }
-  .stop .item { padding: 10px 12px; gap: 10px; }
-  .stop .item-title { font-size: 22px; }
-  .path-note { margin-left: 56px; }
+  .stop, .stop.right, .columns.split .stop, .columns.split .stop.right { flex-direction: row; padding: 0; margin-top: 28px; }
+  .stop.right .item { text-align: left; }
+  .stop.right .item-meta { justify-content: flex-start; }
+  .stop.right .links { justify-content: flex-start; }
+  .stop .item { grid-template-columns: 1fr; }
 }
 
 /* --- budget filter --------------------------------------------------------------- */
@@ -580,6 +575,7 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
   box-shadow: inset 0 0 0 1px var(--c);
   white-space: nowrap;
 }
+.kicker .cat-tag { margin-left: 8px; }
 .cat-field select { width: auto; max-width: 220px; font-size: 20px; padding: 3px 8px; }
 
 .cat-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 10px; max-width: 560px; }
@@ -604,20 +600,7 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 .budget-field input { width: 96px; }
 .cat-field select { max-width: 180px; }
 .toolbar { flex-wrap: nowrap; }
-/* On phones the filters fold away behind a Filter button, next to a plus-only Add button. */
-.filters { display: contents; }
-.filter-btn { display: none; }
-@media (max-width: 760px) {
-  .toolbar { flex-wrap: wrap; justify-content: flex-start; margin-left: 0; width: 100%; gap: 14px; padding: 4px; }
-  .filter-btn { display: inline-flex; min-height: 40px; }
-  .filter-btn.on { color: var(--gold); }
-  .add-label { display: none; }
-  #add { min-width: 44px; min-height: 40px; justify-content: center; font-size: 18px; padding: 4px 12px; }
-  .filters { display: none; order: 1; width: 100%; gap: 14px; }
-  .filters.open { display: grid; }
-  .filters .budget-field { width: auto; margin: 4px; }
-  .filters .budget-field input, .filters .cat-field select { flex: 1; width: 0; min-width: 0; max-width: none; }
-}
+@media (max-width: 640px) { .toolbar { flex-wrap: wrap; justify-content: flex-start; margin-left: 0; } }
 
 /* --- category share links ----------------------------------------------------------- */
 .share-sub { margin-top: 26px; }
@@ -631,6 +614,9 @@ tr.think td:first-child { box-shadow: inset 3px 0 var(--orange); }
 
 /* --- accounts: home, sign-up, phone input, info tooltip ------------------------ */
 
+.home-hero { text-align: center; margin: 4vh 0 22px; }
+.home-hero .penny { margin: 0 auto 10px; display: block; }
+.home-hero h1 { font-size: 26px; }
 .home .panel .btn { margin-top: 4px; }
 .home .panel .muted { margin-bottom: 0; }
 
@@ -717,6 +703,11 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-sh
   background: var(--ink);
   box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge);
 }
+.stop.right .thumb { float: right; margin: 0 0 4px 12px; }
+@media (max-width: 760px) {
+  .stop.right .thumb { float: left; margin: 0 12px 4px 0; }
+}
+.stop.pending .thumb { filter: grayscale(1); }
 
 .detail-img { display: block; margin: 4px 4px 18px; background: var(--ink); box-shadow: var(--ring); text-align: center; }
 .detail-img img { display: block; margin: 0 auto; max-width: 100%; max-height: 360px; object-fit: contain; }
@@ -737,9 +728,46 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-sh
 .dz-preview { width: 96px; height: 96px; object-fit: cover; flex: none; box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2); }
 .dz-text { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); }
 
-/* --- phones ------------------------------------------------------------------------ */
-@media (max-width: 640px) {
-  kbd { display: none; }
+/* --- phones ------------------------------------------------------------------------
+   Everything phone-specific that differs from the laptop design lives here. The width
+   matches isPhone() in common.js. */
+.filters { display: contents; }
+.table-scroll { overflow-x: auto; }
+@media not all and (max-width: 800px) { .phone-only { display: none !important; } }
+
+@media (max-width: 800px) {
+  .wide-only, kbd { display: none !important; }
+
+  /* The tabs get their own full-width row, scaled to the screen so all five fit on one line. */
+  .topbar { flex-wrap: wrap; }
+  .tabs { width: 100%; margin: 0; padding: 0 4px; gap: clamp(9px, 2.4vw, 14px); flex-wrap: nowrap; }
+  .tabs > * { flex: 1 1 auto; }
+  .tab { font-size: clamp(8px, 2.9vw, 15px); padding: 12px clamp(1px, 1vw, 12px); white-space: nowrap; text-align: center; }
+  .me-menu .tab { width: 100%; }
+
+  /* Filters fold away behind the Filter button, next to a plus-only Add button. */
+  .toolbar { flex-wrap: wrap; justify-content: flex-start; margin-left: 0; width: 100%; gap: 14px; padding: 4px; }
+  .filter-btn { min-height: 40px; }
+  .filter-btn.on { color: var(--gold); }
+  #add { min-width: 44px; min-height: 40px; justify-content: center; font-size: 18px; padding: 4px 12px; }
+  .filters { display: none; order: 1; width: 100%; gap: 14px; }
+  .filters.open { display: grid; }
+  .filters .budget-field { width: auto; margin: 4px; }
+  .filters .budget-field input, .filters .cat-field select { flex: 1; width: 0; min-width: 0; max-width: none; }
+
+  /* A straight path of small cards: title, price and Pending. The rest is in the detail view. */
+  .stop, .stop.right, .columns.split .stop, .columns.split .stop.right { flex-direction: row; padding: 0; gap: 16px; margin-top: 18px; }
+  .stop .rank { min-width: 40px; height: 40px; font-size: 16px; }
+  .stop .item { grid-template-columns: minmax(0, 1fr); padding: 10px 12px; }
+  .stop.right .item { text-align: left; }
+  .stop .item > div:first-child { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: center; }
+  .stop .item-meta { display: contents; }
+  .stop .item-title { font-size: 22px; }
+  .stop .price { grid-column: 2; grid-row: 1 / span 2; }
+  .stop .pending-tag { grid-column: 1; grid-row: 2; justify-self: start; margin-top: 6px; }
+  .stop .thumb, .stop .item-desc, .stop .age, .stop .cat-tag, .stop .links, .stop .item-actions { display: none; }
+  .path-note { margin-left: 56px; }
+
   .item-actions { flex-wrap: wrap; gap: 10px; }
   .modal.detail { padding: 20px 16px; }
   .detail-head { margin-right: 36px; }
@@ -747,4 +775,5 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-sh
   .detail-links { grid-template-columns: minmax(0, 1fr); }
   .detail-link { flex-wrap: wrap; gap: 4px 10px; }
   .dl-label, .dl-host { min-width: 0; overflow-wrap: anywhere; }
+  .kicker.phone-only .cat-tag { margin-left: 0; }
 }

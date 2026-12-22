@@ -1,10 +1,10 @@
 // Moneyline owner app: list, binary-search insertion, stats, history, settings.
 
 import {
-  $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine,
-  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen, confirmSmall, thumbHtml,
-  filterButtonHtml, wireFilterButton, showFilterCount,
-  CATEGORY_COLORS, categoryOf, categoryFilter, scopeToCategory, scopeName,
+  $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine, ageBadge,
+  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen, pendingTag, confirmSmall, thumbHtml,
+  isPhone, forScreen, filterButtonHtml, wireFilterButton, showFilterCount,
+  CATEGORY_COLORS, categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "./common.js";
 
 const view = $("#view");
@@ -130,6 +130,7 @@ function renderHome(mode = "home") {
       <form class="panel login signup" id="signup">
         ${penny("big")}
         <h2>Make your list</h2>
+        <p class="muted wide-only">One account, one ranked wishlist.</p>
         <div class="field"><label for="su-name">Full name</label>
           <input id="su-name" name="name" autocomplete="name" placeholder="First Last" maxlength="100" required></div>
         ${phoneField("su-phone", "Phone number", { autocomplete: "username" })}
@@ -162,13 +163,18 @@ function renderHome(mode = "home") {
 
   view.innerHTML = `
     <div class="home">
+      <div class="home-hero wide-only">
+        ${penny("big")}
+        <h1>A wishlist in order.</h1>
+        <p class="muted">#1 is the thing they want most.</p>
+      </div>
       <div class="columns split">
         <form class="panel" id="login">
           <div class="panel-head"><h2>Log in</h2></div>
           ${phoneField("li-phone", "Phone number", { autocomplete: "username" })}
           <div class="field"><label for="li-pw">Password</label>
             <input id="li-pw" type="password" name="password" autocomplete="current-password" required></div>
-          <button class="btn gold" type="submit">Log in</button>
+          <button class="btn gold" type="submit">${forScreen("Let me in", "Log in")}</button>
           <p class="muted">New here? <a href="#" id="to-signup">Make an account</a></p>
         </form>
         <form class="panel" id="find">
@@ -331,7 +337,7 @@ function runCompare(engine, opts) {
           <button class="btn huge" data-k="right">${opts.rightLabel} <kbd>→</kbd> <kbd>2</kbd></button>
         </div>
         <div class="progress">
-          ${engine.remaining === 1 ? "Last question" : `About ${engine.remaining} more questions`}
+          ${engine.remaining === 1 ? forScreen("Last question (probably)", "Last question") : `About ${engine.remaining} more questions`}
           <div class="pips">${Array.from({ length: total }, (_, k) => `<span class="pip ${k < engine.asked ? "done" : ""}"></span>`).join("")}</div>
         </div>
         <div class="modal-foot">
@@ -368,7 +374,7 @@ function findPosition(candidate, listName, heading) {
   return runCompare(engine, {
     heading,
     question: (l, r) => `Do you want <em>${esc(l.title)}</em> more or less than <strong>${esc(r.title)}</strong>?`,
-    leftTag: "this item",
+    leftTag: isPhone() ? "this item" : "the new hotness",
     leftIsNew: true,
     rightTag: (e) => `currently #${e.mid + 1}${S.split ? " in " + LIST_NAMES[listName].toLowerCase() : ""}`,
     leftLabel: "More",
@@ -395,7 +401,7 @@ function openItemForm(item = null) {
   const defaultList = S.split ? "want" : "all";
   const m = openModal(`
     <form id="item-form">
-      <div class="panel-head"><h2>${isNew ? "New item" : "Edit item"}</h2></div>
+      <div class="panel-head"><h2>${isNew ? forScreen("New thing", "New item") : forScreen("Edit thing", "Edit item")}</h2></div>
       <div class="field"><label>Title</label><input name="title" required maxlength="200" autofocus value="${esc(item?.title || "")}"></div>
       <div class="field"><label>Description</label><textarea name="description" maxlength="5000" placeholder="size, color, why you want it…">${esc(item?.description || "")}</textarea></div>
       <div class="row">
@@ -653,6 +659,27 @@ function budgetCut() {
 let listBudget = null; // the List tab's budget filter; not saved, same as a buyer's
 let listCategory = null; // null = all, "none" = uncategorized, or a category id
 
+function ownerCard(item) {
+  const other = item.list === "need" ? "want" : "need";
+  return `
+    <div>
+      ${thumbHtml(item)}
+      <div class="item-title">${esc(item.title)}</div>
+      ${item.description ? `<div class="item-desc clamp">${esc(item.description)}</div>` : ""}
+      <div class="item-meta">${pendingTag(item)} ${ageBadge(item)} ${categoryTag(item, S.categories)} ${priceHtml(item)} ${linksHtml(item)}</div>
+    </div>
+    <div class="item-actions menu">
+      <button class="btn small" data-menu aria-haspopup="true" aria-label="Actions for ${esc(item.title)}">⋯</button>
+      <div class="menu-pop hidden">
+        <button data-a="edit">✎ Edit</button>
+        <button data-a="rerank">↕ Re-rank</button>
+        ${S.split ? `<button data-a="move">⇄ Move to ${LIST_NAMES[other].toLowerCase()}</button>` : ""}
+        <button data-a="purchased">✓ Got it!</button>
+        <button data-a="removed" class="danger">✕ Remove</button>
+      </div>
+    </div>`;
+}
+
 keepPathsDrawn(() => tab === "list");
 
 function renderPaths() {
@@ -665,7 +692,7 @@ function renderPaths() {
     return `
     <section>
       ${S.split ? `<div class="list-title"><h2>${LIST_NAMES[name]}</h2><span class="pill ${name}">${items.length}</span></div>` : ""}
-      <ol class="path">${pathHtml(items, listBudget, listCategory == null ? "Nothing here yet." : "Nothing in this category.")}</ol>
+      <ol class="path">${pathHtml(items, listBudget, ownerCard, listCategory == null ? "Nothing here yet." : "Nothing in this category.")}</ol>
     </section>`;
   }).join("");
   drawPaths(box);
@@ -685,12 +712,12 @@ function renderList() {
             ${S.categories.length ? `<span id="cat-slot"></span>` : ""}
             <span id="budget-slot"></span>
           </div>` : ""}
-          <button class="btn gold" id="add" aria-label="Add item">+<span class="add-label">Add item</span></button>
+          <button class="btn gold" id="add" aria-label="Add item">${forScreen("+ Add a thing", "+")}</button>
         </div>
       </div>
       ${total === 0 ? `
         <div class="empty">${penny("big")}
-          <p>Your list is empty.</p></div>`
+          <p>${forScreen("An empty list! Add the first thing you want.<br>After that, every new thing has to fight for its spot.", "Your list is empty.")}</p></div>`
         : `<div id="paths"></div>`}
     </div>`;
   $("#add").addEventListener("click", () => openItemForm());
@@ -701,6 +728,8 @@ function renderList() {
     $("#cat-slot").replaceWith(categoryFilter(S.categories, all, (c) => { listCategory = c; renderPaths(); }, { initial: listCategory }));
   }
   if (total) $("#budget-slot").replaceWith(budgetField((b) => { listBudget = b; renderPaths(); }, listBudget));
+  view.onclick = onListClick;
+  view.onkeydown = null;
   wireFilterButton(view);
   if (total) onCardOpen($("#paths"), openItemDetail);
   renderPaths();
@@ -756,14 +785,31 @@ async function revealBuyer(item, btn) {
   }
 }
 
-/** Close the ME menu. */
-function closeMenus() {
-  $$(".menu-pop").forEach((p) => p.classList.add("hidden"));
+function findItem(id) {
+  for (const k of activeListNames()) {
+    const it = S.lists[k].find((i) => i.id === id);
+    if (it) return it;
+  }
+}
+
+/** Close every open item menu except `keep`. */
+function closeMenus(keep = null) {
+  $$(".menu-pop").forEach((p) => { if (p !== keep) p.classList.add("hidden"); });
   $("#me-btn")?.setAttribute("aria-expanded", String(!$("#me-pop").classList.contains("hidden")));
 }
 // Clicks anywhere outside a menu, and Escape, close open menus.
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+
+async function onListClick(e) {
+  const menuBtn = e.target.closest("[data-menu]");
+  closeMenus(menuBtn?.nextElementSibling);
+  if (menuBtn) return menuBtn.nextElementSibling.classList.toggle("hidden");
+  const a = e.target.closest("[data-a]");
+  if (!a) return;
+  const li = a.closest("[data-id]");
+  doAction(a.dataset.a, findItem(Number(li.dataset.id)), li.dataset.list);
+}
 
 async function doAction(action, item, listName) {
   switch (action) {
@@ -782,7 +828,7 @@ async function doAction(action, item, listName) {
     case "purchased":
     case "removed": {
       const ok = await act(() => api(`/api/items/${item.id}/status`, { method: "POST", body: { status: action } }),
-        action === "purchased" ? `Moved ${item.title} to history` : `Removed ${item.title}`);
+        action === "purchased" ? (isPhone() ? `Moved ${item.title} to history` : `Treat yourself! ${item.title} → history`) : `Removed ${item.title}`);
       if (ok && action === "purchased") flipMascot();
     }
   }

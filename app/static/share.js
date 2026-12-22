@@ -2,9 +2,10 @@
 // The budget field lets a buyer see what's in their range without losing the ranking.
 
 import {
-  $, esc, api, toast, penny, pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
-  filterButtonHtml, wireFilterButton, showFilterCount,
-  categoryOf, categoryFilter, scopeToCategory, scopeName,
+  $, esc, api, toast, penny, priceHtml, linksHtml, ageBadge, pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
+  isPhone, forScreen, filterButtonHtml, wireFilterButton, showFilterCount,
+  pendingTag, thumbHtml,
+  categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "/common.js";
 
 $("#mascot").innerHTML = penny();
@@ -12,9 +13,23 @@ const view = $("#view");
 const token = location.pathname.split("/").pop();
 
 const NAMES = { all: "The list", need: "Needs", want: "Wants" };
+const BLURB = {
+  all: "Ranked by how much they want each thing. Start from the top.",
+  need: "Things that fill a real gap.",
+  want: "Fun stuff. Ranked, of course.",
+};
+
 let data = null;
 let budget = null;
 let category = null;
+
+const card = (i) => `
+  <div>
+    ${thumbHtml(i)}
+    <div class="item-title">${esc(i.title)}</div>
+    ${i.description ? `<div class="item-desc clamp">${esc(i.description)}</div>` : ""}
+    <div class="item-meta">${pendingTag(i)} ${ageBadge(i)} ${data.scope ? "" : categoryTag(i, data.categories)} ${priceHtml(i)} ${linksHtml(i)}</div>
+  </div>`;
 
 function renderPaths() {
   const box = $("#paths");
@@ -26,7 +41,8 @@ function renderPaths() {
     return `
     <section>
       <div class="list-title"><h2>${data.scope && !data.split ? esc(data.scope.name) : NAMES[n]}</h2>${data.split ? `<span class="pill ${n}">${items.length}</span>` : ""}</div>
-      <ol class="path">${pathHtml(items, budget, category == null ? "Nothing here right now." : "Nothing in this category.")}</ol>
+      <p class="muted wide-only" style="margin:0 4px 4px">${data.scope && !data.split ? "Ranked by how much they want each thing. Start from the top." : BLURB[n]}</p>
+      <ol class="path">${pathHtml(items, budget, card, category == null ? "Nothing here right now." : "Nothing in this category.")}</ol>
     </section>`;
   }).join("");
   drawPaths(box);
@@ -121,7 +137,7 @@ function wireRsvp(d, item) {
       store.set(NAME, name);
       setMyRsvp(item.id, { key, name, token });
       set(true);
-      toast("RSVP saved");
+      toast(isPhone() ? "RSVP saved" : "You're down for it. Thanks!");
     } catch (err) {
       toast(err.message, true);
       if (err.status === 409) set(true); // someone beat them to it
@@ -176,5 +192,5 @@ api(`/api/share/${encodeURIComponent(token)}`)
     renderPaths();
   })
   .catch((e) => {
-    view.innerHTML = `<div class="panel empty">${penny("big")}<h2>Couldn't open this list</h2><p>${esc(e.message)}</p></div>`;
+    view.innerHTML = `<div class="panel empty">${penny("big")}<h2>${forScreen("Hmm.", "Couldn't open this list")}</h2><p>${esc(e.message)}</p></div>`;
   });

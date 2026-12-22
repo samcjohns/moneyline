@@ -259,6 +259,11 @@ The path is an SVG drawn by `drawPaths()` **after** layout, measured with
 skew). It redraws on resize and once web fonts load (`keepPathsDrawn`). If you change
 card layout, the road follows automatically.
 
+Phones (800px and narrower) get a simpler version: small path cards, one row of tabs, a
+Filter button and plain wording. The laptop design should stay as it is, so phone changes
+go in the phone block at the end of `style.css`, or use `forScreen()` / `isPhone()` in
+`common.js`.
+
 `prefers-reduced-motion` turns off all animation.
 
 ## Gotchas
@@ -269,8 +274,9 @@ card layout, the road follows automatically.
   no-cache` (see `no_stale_assets` in `main.py`), so a normal reload gets new files.
 - **Dark Reader** (a browser extension) recolors the site into washed-out grays. Both
   pages include `<meta name="darkreader-lock">` to stop it. Keep it in any new page.
-- **Stacking:** cards animate in, which gives each its own stacking layer. A popover inside a card
-  would need to lift its whole `.stop` above the ones below it.
+- **Stacking:** cards animate in, which gives each its own stacking layer. An open `⋯` menu
+  lifts its whole `.stop` with `.stop:has(.menu-pop:not(.hidden)) { z-index: 30 }`. New
+  popovers inside cards need the same treatment.
 - **Compose interpolation:** `${TUNNEL_TOKEN:-}` must keep its default, or `docker
   compose up` fails even when the tunnel profile is off.
 - **Times are UTC** in the database (`datetime('now')`); `daysSince()` handles it.

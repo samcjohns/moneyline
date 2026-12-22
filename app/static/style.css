@@ -658,3 +658,8 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-sh
 .btn.ghost.danger:hover { color: var(--text); background: var(--pink-deep); }
 .danger-text { color: var(--pink); }
 .delete-list { margin: 0 0 10px; padding-left: 22px; }
+
+/* --- ME menu in the top bar ------------------------------------------------------ */
+
+.me-menu .menu-pop { min-width: 140px; top: calc(100% + 10px); z-index: 50; }
+#me-btn[aria-expanded="true"] { color: var(--text); }

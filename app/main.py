@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -728,6 +728,12 @@ def share(token: str):
 
 
 # --- Static frontend -------------------------------------------------------------
+
+
+@app.get("/login")
+def login_page():
+    """The log-in form is the home page; this just catches people typing /login."""
+    return RedirectResponse("/", status_code=307)
 
 
 @app.get("/s/{token}")

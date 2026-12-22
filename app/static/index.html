@@ -23,6 +23,12 @@
         <button class="tab" role="tab" data-tab="stats">Stats</button>
         <button class="tab" role="tab" data-tab="history">History</button>
         <button class="tab" role="tab" data-tab="settings">Settings</button>
+        <div class="menu me-menu">
+          <button class="tab" id="me-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="me-pop">ME</button>
+          <div class="menu-pop hidden" id="me-pop" role="menu">
+            <button type="button" role="menuitem" id="me-logout">Log out</button>
+          </div>
+        </div>
       </nav>
     </header>
     <main id="view"></main>

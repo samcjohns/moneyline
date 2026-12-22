@@ -113,6 +113,8 @@ any new column the same way: schema for new databases, `migrate()` for existing 
   items, category links, categories and the user row with explicit `DELETE`s (not relying on
   `ON DELETE CASCADE`), clears the cookie, and frees the phone number for a new sign-up.
   Password re-checks share a per-account limit of 10 per 5 min.
+- **Logging out:** the **ME** box at the right end of the tabs opens a dropdown with Log out
+  (also in Settings → Account). `/login` redirects to `/`, which is where the log-in form is.
 - **Login** checks a dummy hash when the number has no account, so timing doesn't reveal
   which numbers are registered. The error is the same for either mistake.
 - **Owner routes** take `user=Depends(current_user)`, and **every query that takes an id from
@@ -164,6 +166,7 @@ Owner routes need the session cookie and act only on that account's list.
 | `POST/DELETE /api/categories/{id}/share` | Make or replace, or turn off, a category link |
 | `GET /api/share/{token}` | Public share payload (full or one category) |
 | `GET /s/{token}` | Share page HTML |
+| `GET /login` | Redirects to `/` (the home page has the log-in form) |
 | `GET /healthz` | Health check (used by the Docker `HEALTHCHECK`) |
 
 ## Decisions so far

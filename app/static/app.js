@@ -30,13 +30,30 @@ async function boot() {
 }
 
 window.addEventListener("hashchange", route);
-$$(".tab").forEach((b) => b.addEventListener("click", () => (location.hash = b.dataset.tab)));
+$$(".tab[data-tab]").forEach((b) => b.addEventListener("click", () => (location.hash = b.dataset.tab)));
+
+// The ME box: a dropdown with just "Log out". Outside clicks and Escape close it (closeMenus).
+$("#me-btn").addEventListener("click", () => {
+  const pop = $("#me-pop");
+  const open = pop.classList.contains("hidden");
+  closeMenus();
+  pop.classList.toggle("hidden", !open);
+  $("#me-btn").setAttribute("aria-expanded", String(open));
+  if (open) $("#me-logout").focus();
+});
+$("#me-logout").addEventListener("click", logout);
+
+async function logout() {
+  await api("/api/logout", { method: "POST" });
+  location.hash = "";
+  location.reload();
+}
 
 function route() {
   if (!S) return;
   const t = location.hash.slice(1);
   tab = ["list", "stats", "history", "settings"].includes(t) ? t : "list";
-  $$(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  $$(".tab[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
   render();
 }
 
@@ -592,6 +609,7 @@ function findItem(id) {
 /** Close every open item menu except `keep`. */
 function closeMenus(keep = null) {
   $$(".menu-pop").forEach((p) => { if (p !== keep) p.classList.add("hidden"); });
+  $("#me-btn")?.setAttribute("aria-expanded", String(!$("#me-pop").classList.contains("hidden")));
 }
 // Clicks anywhere outside a menu, and Escape, close open menus.
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
@@ -996,7 +1014,7 @@ function renderSettings() {
       toast(err.message, true);
     }
   });
-  $("#logout").addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); location.reload(); });
+  $("#logout").addEventListener("click", logout);
   $("#change-pw").addEventListener("click", changePassword);
   $("#delete-account").addEventListener("click", deleteAccount);
 }

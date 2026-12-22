@@ -2,7 +2,7 @@
 
 import {
   $, $$, esc, money, daysSince, api, toast, penny, priceHtml, linksHtml, rankBadge, firstLine, ageBadge,
-  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen, pendingTag, confirmSmall,
+  pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen, pendingTag, confirmSmall, thumbHtml,
   CATEGORY_COLORS, categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "./common.js";
 
@@ -235,12 +235,14 @@ function openModal(html, { wide = false, onClose } = {}) {
     back.remove();
     prevFocus?.focus?.();
     onClose?.();
+    m.onClose?.();
   }
   document.addEventListener("keydown", onKey);
   back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
   const first = back.querySelector("[autofocus], input, textarea, select, button");
   first?.focus();
-  return { el: back.firstElementChild, close };
+  const m = { el: back.firstElementChild, close, onClose: null }; // m.onClose: extra cleanup a caller can set
+  return m;
 }
 
 // =====================================================================================
@@ -291,6 +293,7 @@ function vsCard(item, tag, isNew) {
   return `
     <div class="vs-card ${isNew ? "new" : ""}">
       <div class="tag">${esc(tag)}</div>
+      ${item.image_url ? `<img class="vs-img" src="${esc(item.image_url)}" alt="">` : ""}
       <div class="item-title">${esc(item.title)}</div>
       <div class="item-meta">${priceHtml(item)}</div>
       ${item.description ? `<div class="item-desc clamp">${esc(firstLine(item.description))}</div>` : ""}
@@ -412,6 +415,16 @@ function openItemForm(item = null) {
             <label><input type="radio" name="list" value="want" checked><span class="want">Want</span></label>
           </div></div>` : ""}
       </div>
+      <div class="field"><label>Picture <span class="muted">(optional)</span></label>
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Add a picture: drop, paste or choose a file">
+          <img class="dz-preview hidden" alt="">
+          <div class="dz-text">
+            <span class="dz-hint">Drop a picture here, paste one, or</span>
+            <button type="button" class="btn small" data-img="pick">Choose a file</button>
+            <button type="button" class="btn ghost small hidden" data-img="remove">✕ Remove</button>
+          </div>
+          <input type="file" name="image" accept="${IMAGE_TYPES.join(",")}" class="hidden">
+        </div></div>
       <div class="field"><label>Links</label><div id="links">${(item?.links || []).map(linkRow).join("")}</div>
         <button type="button" class="btn small" id="add-link">+ link</button></div>
       <div class="modal-foot">
@@ -420,6 +433,8 @@ function openItemForm(item = null) {
       </div>
     </form>`);
   const form = $("#item-form", m.el);
+  const pic = imagePicker(form, item?.image_url || null);
+  m.onClose = pic.dispose;
   $("#add-link", form).addEventListener("click", () => {
     $("#links", form).insertAdjacentHTML("beforeend", linkRow());
     $$("#links .link-row", form).at(-1).querySelector("input").focus();
@@ -444,19 +459,154 @@ function openItemForm(item = null) {
     if (category_id === undefined) return; // creating the new category failed
     const fields = { title: form.title.value.trim(), description: form.description.value.trim(), price: num(form.price.value), links, category_id };
     if (!isNew) {
-      if (await act(() => api(`/api/items/${item.id}`, { method: "PUT", body: fields }), "Saved")) m.close();
+      const ok = await act(async () => {
+        await api(`/api/items/${item.id}`, { method: "PUT", body: fields });
+        if (pic.blob) await uploadImage(item.id, pic.blob);
+        else if (pic.removed) await api(`/api/items/${item.id}/image`, { method: "DELETE" });
+      }, "Saved");
+      if (ok) m.close();
       return;
     }
     const list = S.split ? form.querySelector("[name=list]:checked").value : "all";
     const linkPrices = links.map((l) => l.price).filter((p) => p != null);
     const candidate = { ...fields, id: null, best_link_price: linkPrices.length ? Math.min(...linkPrices) : null };
     candidate.effective_price = fields.price ?? candidate.best_link_price;
+    const blob = pic.blob;
+    const previewUrl = blob ? URL.createObjectURL(blob) : null;
+    candidate.image_url = previewUrl;
     m.close();
     const position = await findPosition(candidate, list, "Where does it rank?");
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     if (position == null) return toast("Cancelled. Nothing added.");
-    const ok = await act(() => api("/api/items", { method: "POST", body: { ...fields, list, position } }), `Added at #${position + 1}`);
+    const ok = await act(async () => {
+      const created = await api("/api/items", { method: "POST", body: { ...fields, list, position } });
+      if (blob) {
+        try { await uploadImage(created.id, blob); }
+        catch (err) { toast(`Added, but the picture didn't upload: ${err.message}`, true); }
+      }
+    }, `Added at #${position + 1}`);
     if (ok) flipMascot();
   });
+}
+
+// --- Item pictures --------------------------------------------------------------------
+
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const IMAGE_MAX_SIDE = 1600;          // bigger photos are shrunk to this before upload
+const IMAGE_KEEP_BYTES = 1.5 * 1024 * 1024; // small enough files are sent untouched
+const IMAGE_SERVER_MAX = 5 * 1024 * 1024;
+
+/**
+ * Make a picture ready to upload: small ones as they are (keeps GIFs animated), big ones
+ * scaled down to IMAGE_MAX_SIDE and re-encoded as WebP (JPEG where WebP isn't supported).
+ */
+async function prepareImage(file) {
+  if (!IMAGE_TYPES.includes(file.type)) throw new Error("Use a PNG, JPEG, GIF or WebP picture");
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error("That picture couldn't be read"); }
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  if (scale === 1 && file.size <= IMAGE_KEEP_BYTES) { bmp.close(); return file; }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  const encode = (type) => new Promise((r) => canvas.toBlob(r, type, 0.85));
+  let out = await encode("image/webp");
+  if (!out || out.type !== "image/webp") out = await encode("image/jpeg");
+  if (!out) throw new Error("That picture couldn't be processed");
+  if (out.size > IMAGE_SERVER_MAX) throw new Error("That picture is too big, even shrunk");
+  return out;
+}
+
+async function uploadImage(itemId, blob) {
+  const res = await fetch(`/api/items/${itemId}/image`, {
+    method: "PUT", body: blob, headers: { "Content-Type": blob.type || "application/octet-stream" }, credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const err = new Error(data.detail || res.statusText);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+/**
+ * The item form's picture field: drag and drop (anywhere on the form), paste, or the file
+ * picker. Nothing is uploaded here; the form reads .blob (a new picture) or .removed.
+ */
+function imagePicker(form, currentUrl) {
+  const zone = $("#dropzone", form);
+  const preview = $(".dz-preview", zone);
+  const hint = $(".dz-hint", zone);
+  const pickBtn = $("[data-img=pick]", zone);
+  const removeBtn = $("[data-img=remove]", zone);
+  const input = $("input[type=file]", zone);
+  const state = { blob: null, removed: false, dispose };
+  let objectUrl = null;
+
+  function show(url) {
+    preview.src = url || "";
+    preview.classList.toggle("hidden", !url);
+    zone.classList.toggle("has-image", !!url);
+    removeBtn.classList.toggle("hidden", !url);
+    hint.textContent = url ? "Drop or paste to replace, or" : "Drop a picture here, paste one, or";
+    pickBtn.textContent = url ? "Choose another" : "Choose a file";
+  }
+  function dispose() { if (objectUrl) URL.revokeObjectURL(objectUrl); objectUrl = null; }
+
+  async function take(file) {
+    if (!file) return;
+    zone.classList.add("busy");
+    try {
+      const blob = await prepareImage(file);
+      dispose();
+      objectUrl = URL.createObjectURL(blob);
+      state.blob = blob;
+      state.removed = false;
+      show(objectUrl);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      zone.classList.remove("busy");
+    }
+  }
+
+  pickBtn.addEventListener("click", () => input.click());
+  zone.addEventListener("keydown", (e) => {
+    if (e.target === zone && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); input.click(); }
+  });
+  input.addEventListener("change", () => { take(input.files[0]); input.value = ""; });
+  removeBtn.addEventListener("click", () => {
+    dispose();
+    state.blob = null;
+    state.removed = !!currentUrl;
+    show(null);
+  });
+
+  // Drop anywhere on the form's dialog, so a near miss doesn't make the browser open the file.
+  const target = form.closest(".modal-back") || form;
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  target.addEventListener("dragenter", (e) => { if (hasFiles(e)) { depth++; zone.classList.add("over"); } });
+  target.addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; zone.classList.remove("over"); } });
+  target.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+  target.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    zone.classList.remove("over");
+    take([...e.dataTransfer.files].find((f) => f.type.startsWith("image/")) || e.dataTransfer.files[0]);
+  });
+  // Paste a picture (e.g. a screenshot or a copied image) while the form is open.
+  form.addEventListener("paste", (e) => {
+    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
+    if (file) { e.preventDefault(); take(file); }
+  });
+
+  show(currentUrl);
+  return state;
 }
 
 /** The form's category choice as an id (or null). Creates a new category if asked. */
@@ -507,6 +657,7 @@ function ownerCard(item) {
   const other = item.list === "need" ? "want" : "need";
   return `
     <div>
+      ${thumbHtml(item)}
       <div class="item-title">${esc(item.title)}</div>
       ${item.description ? `<div class="item-desc clamp">${esc(item.description)}</div>` : ""}
       <div class="item-meta">${pendingTag(item)} ${ageBadge(item)} ${categoryTag(item, S.categories)} ${priceHtml(item)} ${linksHtml(item)}</div>
@@ -898,7 +1049,7 @@ function renderHistory() {
       ${history.length ? `<ol class="items">${history.map((i) => `
         <li class="item" data-id="${i.id}">
           <span class="pill ${i.status}">${i.status === "purchased" ? "got it" : "removed"}</span>
-          <div><div class="item-title">${esc(i.title)}</div>
+          <div>${thumbHtml(i)}<div class="item-title">${esc(i.title)}</div>
             <div class="item-meta">${i.pending ? `<span class="pending-tag" title="A visitor said they'd get this">🎁 RSVP'd</span>` : ""}
               ${priceHtml(i)} ${linksHtml(i)} <span class="muted">· ${esc((i.closed_at || "").slice(0, 10))}</span></div></div>
           <div class="item-actions">

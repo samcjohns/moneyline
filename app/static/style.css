@@ -692,3 +692,38 @@ label.check input { width: 20px; height: 20px; accent-color: var(--gold); box-sh
 .modal.confirm p { font-size: 26px; margin: 0 0 4px; }
 .modal.confirm .modal-foot { justify-content: center; }
 .confirm-back { z-index: 55; }
+
+/* --- item pictures ---------------------------------------------------------------- */
+/* Fixed size, so cards don't change height when pictures load (the path is measured). */
+.thumb {
+  float: left;
+  width: 64px; height: 64px;
+  object-fit: cover;
+  margin: 0 12px 4px 0;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge);
+}
+.stop.right .thumb { float: right; margin: 0 0 4px 12px; }
+@media (max-width: 760px) {
+  .stop.right .thumb { float: left; margin: 0 12px 4px 0; }
+}
+.stop.pending .thumb { filter: grayscale(1); }
+
+.detail-img { display: block; margin: 4px 4px 18px; background: var(--ink); box-shadow: var(--ring); text-align: center; }
+.detail-img img { display: block; margin: 0 auto; max-width: 100%; max-height: 360px; object-fit: contain; }
+
+.vs-img { display: block; width: 100%; max-height: 180px; object-fit: contain; margin: 0 0 10px; background: var(--ink); }
+
+.dropzone {
+  display: flex; align-items: center; gap: 14px;
+  padding: 14px;
+  background: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--edge);
+  outline: 2px dashed var(--edge-2); outline-offset: -8px;
+  transition: outline-color .15s, box-shadow .15s;
+}
+.dropzone:focus-visible { outline-color: var(--gold); }
+.dropzone.over { outline-color: var(--gold); box-shadow: inset 0 0 0 2px var(--gold), 0 0 18px #ffc93c33; }
+.dropzone.busy { opacity: .6; pointer-events: none; }
+.dz-preview { width: 96px; height: 96px; object-fit: cover; flex: none; box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--edge-2); }
+.dz-text { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); }

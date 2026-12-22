@@ -321,6 +321,7 @@ def delete_account(body: AccountDelete, request: Request, response: Response, us
     with db.tx() as conn:
         conn.execute("DELETE FROM links WHERE item_id IN (SELECT id FROM items WHERE user_id = ?)", (uid,))
         conn.execute("DELETE FROM rsvps WHERE item_id IN (SELECT id FROM items WHERE user_id = ?)", (uid,))
+        conn.execute("DELETE FROM item_images WHERE item_id IN (SELECT id FROM items WHERE user_id = ?)", (uid,))
         conn.execute("DELETE FROM items WHERE user_id = ?", (uid,))
         conn.execute("DELETE FROM share_links WHERE category_id IN (SELECT id FROM categories WHERE user_id = ?)", (uid,))
         conn.execute("DELETE FROM categories WHERE user_id = ?", (uid,))
@@ -420,9 +421,15 @@ def item_rows(conn, user_id: int, where: str, params=()) -> list[dict]:
         links[r["item_id"]].append({"url": r["url"], "label": r["label"], "price": r["price"]})
     # Only whether someone RSVP'd: the buyer's name never goes out with the list.
     pending = {r["item_id"] for r in conn.execute(f"SELECT item_id FROM rsvps WHERE item_id IN ({marks})", ids)}
+    images = {r["item_id"]: r["version"] for r in conn.execute(
+        f"SELECT item_id, version FROM item_images WHERE item_id IN ({marks})", ids
+    )}
     for item in items:
         item["links"] = links[item["id"]]
         item["pending"] = item["id"] in pending
+        # The owner's URL. Share payloads swap in a URL that goes through the share token.
+        item["image_version"] = images.get(item["id"])
+        item["image_url"] = f"/api/items/{item['id']}/image?v={item['image_version']}" if item["image_version"] else None
         link_prices = [l["price"] for l in item["links"] if l["price"] is not None]
         item["best_link_price"] = min(link_prices) if link_prices else None
         item["effective_price"] = item["price"] if item["price"] is not None else item["best_link_price"]
@@ -625,6 +632,7 @@ def delete_item(item_id: int, user=Depends(current_user)):
     with db.tx() as conn:
         item = get_item(conn, uid, item_id)
         conn.execute("DELETE FROM rsvps WHERE item_id = ?", (item_id,))
+        conn.execute("DELETE FROM item_images WHERE item_id = ?", (item_id,))
         conn.execute("DELETE FROM items WHERE id = ? AND user_id = ?", (item_id, uid))
         db.close_gap(conn, uid, item["list"])
 
@@ -638,6 +646,84 @@ def item_buyer(item_id: int, user=Depends(current_user)):
     if not row:
         raise HTTPException(404, "Nobody has RSVP'd for this")
     return {"name": row["name"], "created_at": row["created_at"]}
+
+
+# --- Item pictures -----------------------------------------------------------------
+# One per item. The browser shrinks big photos before sending; the server only checks the
+# size and that the bytes really are PNG, JPEG, GIF or WebP (never SVG, which can carry
+# script). The upload body is the raw image, so no multipart parser is needed.
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def sniff_image(data: bytes) -> Optional[str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+async def read_image_body(request: Request) -> tuple[bytes, str]:
+    if int(request.headers.get("content-length") or 0) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "That picture is too big (5 MB at most)")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "That picture is too big (5 MB at most)")
+    mime = sniff_image(bytes(data))
+    if not mime:
+        raise HTTPException(415, "Use a PNG, JPEG, GIF or WebP picture")
+    return bytes(data), mime
+
+
+def image_response(conn, item_id: int) -> Response:
+    row = conn.execute("SELECT mime, data FROM item_images WHERE item_id = ?", (item_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No picture")
+    return Response(
+        content=row["data"],
+        media_type=row["mime"],
+        headers={
+            # URLs carry ?v=<version>, so a new upload gets a new URL.
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
+
+@app.put("/api/items/{item_id}/image")
+async def put_item_image(item_id: int, request: Request, user=Depends(current_user)):
+    data, mime = await read_image_body(request)
+    with db.tx() as conn:
+        get_item(conn, user["id"], item_id)
+        conn.execute(
+            "INSERT INTO item_images (item_id, mime, data, version) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (item_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, version = excluded.version",
+            (item_id, mime, data, secrets.token_hex(6)),
+        )
+        return get_item(conn, user["id"], item_id)
+
+
+@app.delete("/api/items/{item_id}/image")
+def delete_item_image(item_id: int, user=Depends(current_user)):
+    with db.tx() as conn:
+        get_item(conn, user["id"], item_id)
+        conn.execute("DELETE FROM item_images WHERE item_id = ?", (item_id,))
+        return get_item(conn, user["id"], item_id)
+
+
+@app.get("/api/items/{item_id}/image")
+def get_item_image(item_id: int, user=Depends(current_user)):
+    with db.read() as conn:
+        get_item(conn, user["id"], item_id)
+        return image_response(conn, item_id)
 
 
 @app.put("/api/settings")
@@ -709,8 +795,11 @@ PUBLIC_FIELDS = (
 )
 
 
-def public(item: dict, **override) -> dict:
-    return {**{f: item[f] for f in PUBLIC_FIELDS}, **override}
+def public(item: dict, token: str, **override) -> dict:
+    # The picture goes through the share token, which checks the item is visible through it.
+    v = item["image_version"]
+    image_url = f"/api/share/{token}/items/{item['id']}/image?v={v}" if v else None
+    return {**{f: item[f] for f in PUBLIC_FIELDS}, "image_url": image_url, **override}
 
 
 def share_scope(conn, token: str) -> dict:
@@ -744,7 +833,7 @@ def share(token: str):
                 "split": scope["split"],
                 "scope": None,
                 "categories": categories(conn, scope["user_id"]),
-                "lists": {k: [public(i) for i in v] for k, v in lists.items()},
+                "lists": {k: [public(i, token) for i in v] for k, v in lists.items()},
             }
         # Only this category's items leave the server, ranked 0..n within each list, so
         # neither other items nor the gaps they'd leave in the overall ranks can be seen.
@@ -753,7 +842,7 @@ def share(token: str):
             "scope": cat,
             "categories": [cat],
             "lists": {
-                k: [public(i, rank=r) for r, i in enumerate(x for x in v if x["category_id"] == cat["id"])]
+                k: [public(i, token, rank=r) for r, i in enumerate(x for x in v if x["category_id"] == cat["id"])]
                 for k, v in lists.items()
             },
         }
@@ -810,6 +899,14 @@ def cancel_rsvp(token: str, item_id: int, body: RsvpCancel, request: Request):
             raise HTTPException(403, "That RSVP isn't yours to cancel")
         conn.execute("DELETE FROM rsvps WHERE item_id = ?", (item_id,))
     return {"ok": True}
+
+
+@app.get("/api/share/{token}/items/{item_id}/image")
+def shared_item_image(token: str, item_id: int):
+    """An item's picture, only while the item is active and visible through this token."""
+    with db.read() as conn:
+        shared_item(conn, token, item_id)
+        return image_response(conn, item_id)
 
 
 # --- Static frontend -------------------------------------------------------------

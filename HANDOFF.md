@@ -52,6 +52,8 @@ SQLite, created and migrated on startup by `db.init()`.
   through the category's `user_id`.
 - **`rsvps`**: at most one per item: `item_id` (primary key), `name` (as the visitor typed it),
   `key_hash` (sha256 of the visitor's cancel key), `created_at`. Visitors have no accounts.
+- **`item_images`**: at most one picture per item: `item_id` (primary key), `mime`, `data`
+  (BLOB), `version` (random, new on each upload, put in the URL as `?v=` so browsers can cache).
 - **`settings`**: key/value, deployment-wide: only `session_secret` now.
 
 **Effective price** (computed in `item_rows()`): the hand-entered price if set, else the
@@ -116,6 +118,27 @@ any new column the same way: schema for new databases, `migrate()` for existing 
   more. "Not on the list" only counts for RSVPs made through the same link (each saved
   RSVP records its token), since a category link can't see the rest of the list.
 - Not built: the owner clearing an RSVP on an active item.
+
+## Item pictures
+
+- One optional picture per item, stored as a BLOB in `item_images` (so the database stays
+  the only thing to back up). Set in the item form: drag and drop (anywhere on the dialog),
+  paste, or the file picker. Nothing uploads until the form is saved; for a new item, the
+  picture goes up after `POST /api/items` returns its id (the comparison screen shows it
+  from a local object URL).
+- The browser shrinks pictures before upload (`prepareImage` in `app.js`): anything over
+  1600px on a side or 1.5 MB is redrawn at ≤1600px as WebP (JPEG fallback). Small files
+  go as they are, so small GIFs stay animated.
+- The server (`PUT /api/items/{id}/image`, raw image body, no multipart) caps the size at
+  5 MB and checks the bytes are PNG, JPEG, GIF or WebP (`sniff_image`); the browser's
+  Content-Type is ignored. **Never allow SVG** (it can carry script). Responses send
+  `nosniff` and a sandboxing CSP.
+- Items carry `image_url` (or null). The owner's points at `/api/items/{id}/image`
+  (session required); share payloads swap in `/api/share/{token}/items/{id}/image`, which
+  goes through `shared_item()`, so a picture is only served while its item is active and
+  visible through that token (a category link can't fetch other categories' pictures).
+- Cards show a fixed-size 64px thumbnail (fixed so loading doesn't shift the measured
+  path); the detail view shows it large, linking to full size.
 
 ## Accounts and auth
 
@@ -193,6 +216,8 @@ Owner routes need the session cookie and act only on that account's list.
 | `POST /api/share/{token}/items/{id}/rsvp` | Visitor RSVP (`name`) → `{key}`; 409 if already pending |
 | `DELETE /api/share/{token}/items/{id}/rsvp` | Cancel with `{key}` |
 | `GET /api/items/{id}/buyer` | Owner only: who RSVP'd |
+| `PUT/GET/DELETE /api/items/{id}/image` | Owner: set (raw image body), get or remove an item's picture |
+| `GET /api/share/{token}/items/{id}/image` | Visitor: picture of an active item visible through that link |
 | `GET /s/{token}` | Share page HTML |
 | `GET /login` | Redirects to `/` (the home page has the log-in form) |
 | `GET /healthz` | Health check (used by the Docker `HEALTHCHECK`) |
@@ -304,6 +329,7 @@ layouts, and a long list (50+ items).
 ## Ideas and next steps
 
 - Self-host the fonts.
+- Pictures: more than one per item, or fetching one from a product link.
 - A pytest suite (see the list above).
 - Rank history, for "still top 5 after 30 days" and "slipped from #3 to #12".
 - Drag-and-drop for small fixes.

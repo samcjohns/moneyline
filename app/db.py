@@ -81,6 +81,15 @@ CREATE TABLE IF NOT EXISTS rsvps (
     key_hash    TEXT NOT NULL,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- At most one picture per item, kept in the database so backups stay one file.
+-- version changes on every upload and goes in the image URL, so browsers can cache it.
+CREATE TABLE IF NOT EXISTS item_images (
+    item_id  INTEGER PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
+    mime     TEXT NOT NULL,
+    data     BLOB NOT NULL,
+    version  TEXT NOT NULL
+);
 """
 
 

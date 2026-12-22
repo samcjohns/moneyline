@@ -3,7 +3,7 @@
 
 import {
   $, esc, api, toast, penny, priceHtml, linksHtml, ageBadge, pathHtml, drawPaths, keepPathsDrawn, budgetField, openDetail, onCardOpen,
-  pendingTag,
+  pendingTag, thumbHtml,
   categoryOf, categoryTag, categoryFilter, scopeToCategory, scopeName,
 } from "/common.js";
 
@@ -24,6 +24,7 @@ let category = null;
 
 const card = (i) => `
   <div>
+    ${thumbHtml(i)}
     <div class="item-title">${esc(i.title)}</div>
     ${i.description ? `<div class="item-desc clamp">${esc(i.description)}</div>` : ""}
     <div class="item-meta">${pendingTag(i)} ${ageBadge(i)} ${data.scope ? "" : categoryTag(i, data.categories)} ${priceHtml(i)} ${linksHtml(i)}</div>

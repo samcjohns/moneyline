@@ -105,6 +105,11 @@ export function linksHtml(item) {
     .join("")}</span>`;
 }
 
+/** Small square picture for a card (fixed size in CSS, so the path's layout doesn't shift). */
+export function thumbHtml(item) {
+  return item.image_url ? `<img class="thumb" src="${esc(item.image_url)}" alt="" loading="lazy" decoding="async">` : "";
+}
+
 /** "Pending" tag for an item a visitor has RSVP'd for. */
 export function pendingTag(item) {
   return item.pending ? `<span class="pending-tag" title="Someone has said they'll get this">⏳ Pending</span>` : "";
@@ -267,6 +272,8 @@ function detailHtml(item, { split = false, footer = "", notice = "", category = 
       </div>
     </div>
     ${notice}
+    ${item.image_url ? `<a class="detail-img" href="${esc(item.image_url)}" target="_blank" rel="noopener noreferrer" title="Open full size">
+      <img src="${esc(item.image_url)}" alt="${esc(item.title)}"></a>` : ""}
     <div class="detail-price">
       ${item.effective_price != null ? `<span class="price big">${money(item.effective_price)}</span>` : `<span class="price none">no price yet</span>`}
       ${notes.length ? `<span class="muted">${notes.join(" · ")}</span>` : ""}
